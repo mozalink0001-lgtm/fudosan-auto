@@ -45,7 +45,7 @@ const book = { sheets: {}, getSheetByName(n) { return this.sheets[n] || null; },
 
 // ---- Drive ----
 const driveFiles = [];
-const folder = { createFile(blob) { const f = { name: blob.name, shared: false, getUrl: () => 'https://drive.google.com/file/d/F' + driveFiles.length,
+const folder = { createFile(blob) { const n = driveFiles.length; const f = { name: blob.name, shared: false, getUrl: () => 'https://drive.google.com/file/d/F' + n,
   setSharing() { f.shared = true; } }; driveFiles.push(f); return f; } };
 
 // ---- LINE と Gemini の偽物 ----
@@ -132,7 +132,9 @@ const U = uid => ({ type: 'user', userId: uid });
 const text = t => ({ type: 'message', message: { id: 'M' + evSeq, type: 'text', text: t } });
 const pdf = name => ({ type: 'message', message: { id: 'M' + evSeq, type: 'file', fileName: name } });
 const image = () => ({ type: 'message', message: { id: 'M' + evSeq, type: 'image' } });
-const allText = out => out.flatMap(o => o.body.messages.map(m => m.text)).join('\n---\n');
+const allText = out => out.flatMap(o => o.body.messages.map(m => m.text || m.altText)).join('\n---\n');
+const cards = out => out.flatMap(o => o.body.messages.filter(m => m.type === 'flex').flatMap(m => m.contents.contents));
+const buttons = b => b.footer.contents.map(x => x.action);
 
 // ===== 耐震の判定 =====
 const tai = (k, b, kk, t) => run(`taishinOf_(${JSON.stringify(k)}, ${JSON.stringify(b)}, ${JSON.stringify(kk || '')}, ${JSON.stringify(t || '')})`);
@@ -244,6 +246,11 @@ t = allText(out);
 assert.match(t, /ぴったり1件/);
 assert.match(t, /◎ S0001/);
 assert.ok(!/S0002/.test(t), '旧耐震は出さない');
+let cs = cards(out);
+assert.strictEqual(cs.length, 1, '当たった物件のカード');
+assert.match(JSON.stringify(cs[0].body), /S0001/);
+assert.deepStrictEqual(buttons(cs[0])[0], { type: 'uri', label: '資料（PDF）を開く', uri: 'https://drive.google.com/file/d/F0' });
+assert.deepStrictEqual(buttons(cs[0])[1], { type: 'message', label: '詳しい情報', text: '物件 S0001' });
 assert.strictEqual(rows('ニーズ').length, 1);
 
 // メンションで呼んでも検索できる
@@ -265,6 +272,7 @@ assert.match(t, /予算300万円オーバー/);
 // ===== 状態・一覧・詳細 =====
 out = send(G('U2'), text('新着'));
 assert.match(allText(out), /S0002[\s\S]*S0001/);
+assert.ok(cards(out).length >= 2 && cards(out).every(c => buttons(c)[0].type === 'uri'), '新着にも資料ボタン');
 out = send(G('U2'), text('物件 S0001'));
 t = allText(out);
 assert.match(t, /耐震：新耐震/);
@@ -275,6 +283,7 @@ gemini.needs.push({ is_search: true, label: '30代ご夫婦・梅田', kinds: ['
   budget_max_man: 5000, rooms_min: 2, taishin: '新耐震のみ' });
 out = send(G('U1'), text('検索 梅田 マンション 5000万 2LDK 新耐震'));
 assert.match(allText(out), /今は合う物件がありません/, '成約済みは出さない');
+assert.strictEqual(cards(out).length, 0, '0件のときはカードなし');
 out = send(G('U1'), text('ニーズ一覧'));
 assert.match(allText(out), /保存中のニーズ 3件/);
 out = send(G('U1'), text('ニーズ終了 N1'));
@@ -293,6 +302,7 @@ t = JSON.stringify(out);
 const push = out.find(o => o.kind === 'push');
 assert.ok(push && push.body.to === 'U4', '担当者（鈴木さん）に個別で送る');
 assert.match(push.body.messages[0].text, /N0002/);
+assert.match(push.body.messages[0].text, /資料：https:\/\/drive/);
 assert.match(allText(out.filter(o => o.kind === 'reply')), /担当者1人に個別でお知らせしました/);
 props.HIT_NOTIFY = 'グループ';
 

@@ -845,7 +845,7 @@ function hitMessage_(p, hits, src) {
       var mine = hits.filter(function (h) { return String(h.n['担当者ID']) === u; });
       var t = '💡 新着 ' + propLine_(p) + '\nがあなたのニーズに合いそうです\n' + mine.map(function (h) {
         return '・' + h.n['ニーズID'] + ' ' + (h.n['呼び名'] || '') + '\n　' + needSummary_(h.n) + (h.j.soft.length ? '\n　△' + h.j.soft.join('／') : '');
-      }).join('\n') + '\n詳しくは「物件 ' + p['物件ID'] + '」';
+      }).join('\n') + (p['PDF'] ? '\n資料：' + p['PDF'] : '') + '\n詳しくは「物件 ' + p['物件ID'] + '」';
       var r = linePost_('message/push', { to: u, messages: [txt_(t)] });
       if (r.getResponseCode() === 200) sent++;
       else log_('担当者へのお知らせ失敗（友だち未追加の可能性）: ' + r.getResponseCode());
@@ -904,7 +904,7 @@ function search_(ev, text) {
     body = '見つかりました：ぴったり' + exact + '件' + (hits.length - exact ? '・少し外れ(△)' + (hits.length - exact) + '件' : '') +
       (hits.length > CONFIG.MAX_RESULTS ? '（上位' + CONFIG.MAX_RESULTS + '件を表示）' : '') + '\n\n' +
       hits.slice(0, CONFIG.MAX_RESULTS).map(function (h) { return propLine_(h.p, h.j); }).join('\n\n') +
-      '\n\n詳しくは「物件 S0001」のように送ってください';
+      '\n\n↓ 資料（PDF）は下のカードのボタンから開けます';
   }
   var gray = '';
   if (String(need['耐震']) === '新耐震のみ') {
@@ -912,7 +912,37 @@ function search_(ev, text) {
     if (g) gray = '\n※1981〜83年築などで耐震が「要確認」の物件を△で含めています（建築確認日の確認が必要）';
   }
   var tail = '\n\n📝 ニーズ ' + needId + ' として保存しました。今後この条件に合う物件が登録されたらお知らせします（不要なら「ニーズ終了 ' + needId + '」）';
-  return txt_(head + '\n' + body + gray + tail);
+  return [txt_(head + '\n' + body + gray + tail), propCards_(hits.slice(0, CONFIG.MAX_RESULTS))];
+}
+
+// ---------------- 物件カード（資料PDFを開くボタン付き） ----------------
+// LINE の公式アカウントは PDF ファイルそのものを送れないため、ボタンからドライブの資料を開く形にする。
+
+function propCards_(hits) {
+  if (!hits.length) return null;
+  var bubbles = hits.slice(0, 10).map(function (h) { return propBubble_(h.p, h.j); });
+  return { type: 'flex', altText: '物件' + bubbles.length + '件（資料PDFを開くボタン付き）', contents: { type: 'carousel', contents: bubbles } };
+}
+
+function propBubble_(p, j) {
+  var lines = propLine_(p, j).split('\n');
+  var body = [{ type: 'text', text: lines[0], weight: 'bold', wrap: true, size: 'sm' }].concat(lines.slice(1).map(function (l) {
+    return { type: 'text', text: l, wrap: true, size: 'sm', color: /※/.test(l) ? '#c0392b' : '#555555' };
+  }));
+  if (String(p['状態']) === '商談中' && !/商談中/.test(lines.join())) body.push({ type: 'text', text: '※商談中', size: 'sm', color: '#c0392b' });
+  var buttons = [];
+  var url = String(p['PDF'] || '');
+  if (/^https:\/\//.test(url)) {
+    buttons.push({ type: 'button', style: 'primary', height: 'sm', color: '#2e7d5b',
+      action: { type: 'uri', label: '資料（PDF）を開く', uri: url } });
+  }
+  buttons.push({ type: 'button', style: 'secondary', height: 'sm',
+    action: { type: 'message', label: '詳しい情報', text: '物件 ' + p['物件ID'] } });
+  return {
+    type: 'bubble', size: 'kilo',
+    body: { type: 'box', layout: 'vertical', spacing: 'xs', contents: body },
+    footer: { type: 'box', layout: 'vertical', spacing: 'sm', contents: buttons }
+  };
 }
 
 // ---------------- コマンド ----------------
@@ -948,7 +978,7 @@ var EDIT_KEYS = {
 function command_(ev, t) {
   var m;
   if (/^(ヘルプ|help|使い方)$/i.test(t)) return txt_(helpText_());
-  if (/^(新着|最新|一覧)$/.test(t)) return txt_(latest_());
+  if (/^(新着|最新|一覧)$/.test(t)) return latest_();
   if ((m = t.match(/^(?:物件\s*)?(S\d{1,6})$/i))) return txt_(detail_(m[1].toUpperCase()));
   if ((m = t.match(/^(販売中|商談中|成約|終了)\s*(S\d{1,6})$/i))) return txt_(setStatus_(m[2].toUpperCase(), m[1]));
   if ((m = t.match(/^修正\s*(S\d{1,6})\s+(\S+?)\s*[:：]?\s+([\s\S]+)$/i))) return txt_(editProp_(m[1].toUpperCase(), m[2], m[3].trim()));
@@ -964,10 +994,12 @@ function padId_(id) {
 
 function latest_() {
   var all = rows_(CONFIG.SHEETS.PROPS).filter(function (p) { return ['成約', '終了'].indexOf(String(p['状態'])) < 0; });
-  if (!all.length) return 'まだ物件がありません。PDFを送ると登録されます。';
+  if (!all.length) return txt_('まだ物件がありません。PDFを送ると登録されます。');
   all.sort(function (a, b) { return idNum_(b['物件ID']) - idNum_(a['物件ID']); });
-  return '🆕 新着（販売中・商談中 ' + all.length + '件のうち新しい順）\n\n' +
-    all.slice(0, 8).map(function (p) { return propLine_(p) + (String(p['状態']) === '商談中' ? '\n　※商談中' : ''); }).join('\n\n');
+  var top = all.slice(0, 8);
+  return [txt_('🆕 新着（販売中・商談中 ' + all.length + '件のうち新しい順）\n\n' +
+    top.map(function (p) { return propLine_(p) + (String(p['状態']) === '商談中' ? '\n　※商談中' : ''); }).join('\n\n')),
+    propCards_(top.map(function (p) { return { p: p, j: null }; }))];
 }
 
 function detail_(id) {
