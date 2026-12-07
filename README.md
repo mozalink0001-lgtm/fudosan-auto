@@ -12,6 +12,8 @@
 
 使うのは Google（スプレッドシート・ドライブ・Apps Script）、GitHub（動画編集と投稿の実行）、Gemini API の無料枠、各SNSの公式APIだけで、**月額の費用はかかりません**。
 
+> 業者仲間のグループLINEで売買物件を共有・検索する仕組みは [`share/README.md`](share/README.md) にあります（この仕組みとは別の公式LINE・スプレッドシートで動きます）。
+
 ---
 
 ## 目次

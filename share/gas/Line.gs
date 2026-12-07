@@ -1,0 +1,439 @@
+/**
+ * LINE（業者グループ用の公式アカウント）。
+ * 返事はすべて「応答メッセージ（返信）」で送るので、無料プランの通数を使いません。
+ * 登録したグループと、そのグループのメンバーとの1対1トークにだけ反応します。
+ */
+
+var LINE_API = 'https://api.line.me/v2/bot/';
+var LINE_DATA_API = 'https://api-data.line.me/v2/bot/';
+
+function lineFetch_(url, opt) {
+  opt = opt || {};
+  opt.headers = { Authorization: 'Bearer ' + prop_('LINE_TOKEN') };
+  opt.muteHttpExceptions = true;
+  return UrlFetchApp.fetch(url, opt);
+}
+
+function linePost_(path, body) {
+  return lineFetch_(LINE_API + path, { method: 'post', contentType: 'application/json', payload: JSON.stringify(body) });
+}
+
+/** 返信する。返信の期限切れなどで送れなかったときだけプッシュで送る（通数を使う）。 */
+function answer_(ev, messages) {
+  messages = [].concat(messages).filter(Boolean).slice(0, 5);
+  if (!messages.length) return;
+  var res = linePost_('message/reply', { replyToken: ev.replyToken, messages: messages });
+  if (res.getResponseCode() === 200) return;
+  log_('返信できずプッシュで送信: ' + res.getResponseCode() + ' ' + String(res.getContentText()).slice(0, 200));
+  linePost_('message/push', { to: talkId_(ev.source), messages: messages });
+}
+
+function txt_(text) {
+  return { type: 'text', text: String(text).slice(0, 4900) };
+}
+
+/** 担当者にメンション（@名前）を付けたメッセージ。グループでのみ使える。 */
+function mentionTxt_(text, userIds) {
+  var sub = {}, head = '';
+  userIds.forEach(function (u, i) {
+    if (!u) return;
+    sub['u' + i] = { type: 'mention', mentionee: { type: 'user', userId: u } };
+    head += '{u' + i + '} ';
+  });
+  if (!head) return txt_(text);
+  return { type: 'textV2', text: (head + '\n' + text).slice(0, 4900), substitution: sub };
+}
+
+function talkId_(src) {
+  return src.groupId || src.roomId || src.userId;
+}
+
+// ---------------- 受付 ----------------
+
+function handleLine_(body) {
+  (body.events || []).forEach(function (ev) {
+    try {
+      if (seen_(ev)) return;
+      handleLineEvent_(ev);
+    } catch (e) {
+      log_('LINE処理エラー: ' + e + (e && e.stack ? '\n' + String(e.stack).slice(0, 300) : ''));
+      if (ev.replyToken) answer_(ev, txt_('⚠ うまく処理できませんでした。少し時間をおいてもう一度送ってください。\n（' + String(e).slice(0, 120) + '）'));
+    }
+  });
+}
+
+/** LINE の再送で同じ処理を2回しないように。 */
+function seen_(ev) {
+  var id = ev.webhookEventId || (ev.message && ev.message.id);
+  if (!id) return false;
+  var cache = CacheService.getScriptCache();
+  if (cache.get('ev_' + id)) return true;
+  cache.put('ev_' + id, '1', 21600);
+  return false;
+}
+
+function groups_() {
+  try { return JSON.parse(prop_('GROUP_IDS') || '[]'); } catch (e) { return []; }
+}
+
+function handleLineEvent_(ev) {
+  var src = ev.source || {};
+  if (!ev.replyToken) return;
+
+  if (ev.type === 'join') {
+    if (groups_().indexOf(talkId_(src)) >= 0) return answer_(ev, txt_(helpText_()));
+    return answer_(ev, txt_('招待ありがとうございます。\nこのグループで物件共有を使うには、管理者から聞いた「登録 ○○○○」をこのグループに送ってください。'));
+  }
+  if (ev.type !== 'message') return;
+  var msg = ev.message || {};
+  var text = msg.type === 'text' ? normalize_(msg.text) : '';
+
+  // 登録（グループでも1対1でも）
+  var reg = text.match(/^登録\s*([A-Za-z0-9]{6,})$/);
+  if (reg) {
+    if (reg[1] !== prop_('JOIN_CODE')) return;
+    if (src.type === 'user') addMember_(src.userId, '登録コード');
+    else {
+      var gs = groups_();
+      if (gs.indexOf(talkId_(src)) < 0) gs.push(talkId_(src));
+      setProp_('GROUP_IDS', JSON.stringify(gs));
+      if (src.userId) addMember_(src.userId, 'グループ');
+    }
+    return answer_(ev, txt_('登録しました ✅\n\n' + helpText_()));
+  }
+  if (!allowed_(src)) return;   // 登録していないトークには反応しない
+
+  var inGroup = src.type !== 'user';
+  if (msg.type === 'file') {
+    if (!/\.pdf$/i.test(String(msg.fileName || ''))) return;
+    return answer_(ev, registerDoc_(ev, 'PDF'));
+  }
+  if (msg.type === 'image') {
+    // グループの写真は物件資料とは限らないので、資料でなければ何も返さない
+    return answer_(ev, registerDoc_(ev, '画像'));
+  }
+  if (msg.type !== 'text') return;
+
+  var mentioned = ((msg.mention && msg.mention.mentionees) || []).some(function (m) { return m.isSelf; });
+  if (mentioned) text = text.replace(/@\S+\s*/g, '').trim();
+  var res = command_(ev, text);
+  if (res) return answer_(ev, res);
+
+  var s = text.match(/^(?:検索|探して|さがして|条件)[\s:：、]*([\s\S]*)$/);
+  if (s) return answer_(ev, search_(ev, s[1]));
+  if (mentioned || !inGroup) return answer_(ev, search_(ev, text));
+  // グループのふつうの会話には反応しない
+}
+
+function normalize_(t) {
+  return String(t || '').replace(/[０-９Ａ-Ｚａ-ｚ]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 0xFEE0); })
+    .replace(/　/g, ' ').trim();
+}
+
+function allowed_(src) {
+  if (src.type === 'group' || src.type === 'room') {
+    if (groups_().indexOf(talkId_(src)) < 0) return false;
+    if (src.userId && !findRow_(CONFIG.SHEETS.MEMBERS, 'userId', src.userId)) addMember_(src.userId, 'グループ');
+    return true;
+  }
+  if (!src.userId) return false;
+  if (findRow_(CONFIG.SHEETS.MEMBERS, 'userId', src.userId)) return true;
+  // 登録グループのメンバーなら1対1でも使える
+  var ok = groups_().some(function (g) {
+    return lineFetch_(LINE_API + 'group/' + g + '/member/' + src.userId).getResponseCode() === 200;
+  });
+  if (ok) addMember_(src.userId, 'グループ');
+  return ok;
+}
+
+function addMember_(uid, from) {
+  if (!uid || findRow_(CONFIG.SHEETS.MEMBERS, 'userId', uid)) return;
+  append_(CONFIG.SHEETS.MEMBERS, { userId: uid, '名前': '', '登録元': from, '登録日': now_() });
+}
+
+/** 送った人の表示名（シート「メンバー」に覚えておく）。 */
+function nameOf_(src) {
+  if (!src.userId) return '';
+  var m = findRow_(CONFIG.SHEETS.MEMBERS, 'userId', src.userId);
+  if (m && m['名前']) return String(m['名前']);
+  var url = src.groupId ? LINE_API + 'group/' + src.groupId + '/member/' + src.userId
+    : src.roomId ? LINE_API + 'room/' + src.roomId + '/member/' + src.userId
+    : LINE_API + 'profile/' + src.userId;
+  var res = lineFetch_(url), name = '';
+  if (res.getResponseCode() === 200) name = JSON.parse(res.getContentText()).displayName || '';
+  if (name && m) update_(CONFIG.SHEETS.MEMBERS, m._row, { '名前': name });
+  return name;
+}
+
+// ---------------- 物件の登録（PDF・画像） ----------------
+
+function registerDoc_(ev, label) {
+  var res = lineFetch_(LINE_DATA_API + 'message/' + ev.message.id + '/content');
+  if (res.getResponseCode() !== 200) {
+    return label === 'PDF' ? txt_('⚠ ' + label + 'を受け取れませんでした（保存期間切れの可能性）。もう一度送ってください。') : null;
+  }
+  var blob = res.getBlob();
+  if (blob.getBytes().length > 15 * 1024 * 1024) return txt_('⚠ ファイルが大きすぎます（15MBまで）。ページを分けて送ってください。');
+  if (label === 'PDF') blob.setContentType('application/pdf');
+  var found = readPropertyDoc_(blob);
+  if (!found.length) {
+    return label === 'PDF' ? txt_('このPDFから物件情報を読み取れませんでした。物件資料（マイソク）か確認してください。') : null;
+  }
+
+  var who = nameOf_(ev.source);
+  var name = ev.message.fileName || ('資料_' + fmt_(now_(), 'yyyyMMdd_HHmmss') + '.jpg');
+  var file = DriveApp.getFolderById(prop_('FOLDER_PDF')).createFile(blob.setName(name));
+  if (flag_('PDF_LINK_SHARE', true)) {
+    try { file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW); } catch (e) { log_('共有設定できず: ' + e); }
+  }
+
+  var out = [], hitMsgs = [];
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  var saved = [];
+  try {
+    found.slice(0, 5).forEach(function (p) {
+      var id = nextId_(CONFIG.SHEETS.PROPS, '物件ID', 'S');
+      var row = propertyRow_(p, { '物件ID': id, 'PDF': file.getUrl(), '登録者': who, '登録日': now_(), '更新日': now_() });
+      var dup = similarProp_(row);
+      append_(CONFIG.SHEETS.PROPS, row);
+      saved.push({ row: findRow_(CONFIG.SHEETS.PROPS, '物件ID', id), dup: dup });
+    });
+  } finally {
+    lock.releaseLock();
+  }
+
+  saved.forEach(function (s) {
+    var p = s.row;
+    var t = '📥 登録しました\n' + propLine_(p) +
+      (p['元付業者'] ? '\n元付：' + p['元付業者'] : '') +
+      (p['読み取りメモ'] ? '\n（読み取り注意：' + String(p['読み取りメモ']).slice(0, 80) + '）' : '') +
+      (s.dup ? '\n⚠ 似た物件が登録済みです：' + s.dup + '（同じなら「終了 ' + p['物件ID'] + '」）' : '') +
+      '\n違うところは「修正 ' + p['物件ID'] + ' 価格 4180」のように送ってください';
+    out.push(t);
+    var hits = s.dup ? [] : needsFor_(p);   // 同じ物件の重ね登録では案内しない
+    if (hits.length) hitMsgs.push(hitMessage_(p, hits, ev.source));
+  });
+  var msgs = [txt_(out.join('\n\n'))];
+  return msgs.concat(hitMsgs).slice(0, 5);
+}
+
+/** 同じ物件がすでにあるか（他社から同じ物件が回ってくることがあるため）。 */
+function similarProp_(row) {
+  var same = rows_(CONFIG.SHEETS.PROPS).filter(function (p) {
+    if (['成約', '終了'].indexOf(String(p['状態'])) >= 0 || p['種別'] !== row['種別']) return false;
+    var nameSame = row['物件名'] && String(p['物件名']).replace(/\s/g, '') === String(row['物件名']).replace(/\s/g, '');
+    var areaClose = Math.abs((mainArea_(p) || -99) - (mainArea_(row) || 99)) < 1;
+    var addrSame = row['所在地'] && String(p['所在地']) === String(row['所在地']);
+    return (nameSame && (areaClose || !mainArea_(row))) || (addrSame && areaClose);
+  });
+  return same.map(function (p) { return p['物件ID']; }).join('・');
+}
+
+function hitMessage_(p, hits, src) {
+  var users = [], lines = [];
+  hits.slice(0, 8).forEach(function (h) {
+    var n = h.n;
+    lines.push('・' + n['ニーズID'] + '（' + (n['担当者'] || '?') + 'さん／' + fmt_(asDate_(n['登録日']), 'M/d') + '）' +
+      (n['呼び名'] || '') + '\n　' + needSummary_(n) + (h.j.soft.length ? '\n　△' + h.j.soft.join('／') : ''));
+    if (n['担当者ID'] && users.indexOf(n['担当者ID']) < 0) users.push(String(n['担当者ID']));
+    var ids = list_(n['ヒット物件']);
+    if (ids.indexOf(p['物件ID']) < 0) ids.push(p['物件ID']);
+    update_(CONFIG.SHEETS.NEEDS, n._row, { '最終ヒット': now_(), 'ヒット物件': ids.slice(-20).join('、') });
+  });
+  var text = '💡 ' + p['物件ID'] + ' に合いそうな過去のニーズ（' + hits.length + '件）\n' + lines.join('\n') +
+    (hits.length > 8 ? '\n…ほか' + (hits.length - 8) + '件' : '');
+  if ((prop_('HIT_NOTIFY') || 'グループ') === '担当者だけ') {
+    // 担当者それぞれの1対1トークに送る（プッシュなので通数を使う。公式LINEを友だち追加している人のみ届く）
+    var sent = 0;
+    users.forEach(function (u) {
+      var mine = hits.filter(function (h) { return String(h.n['担当者ID']) === u; });
+      var t = '💡 新着 ' + propLine_(p) + '\nがあなたのニーズに合いそうです\n' + mine.map(function (h) {
+        return '・' + h.n['ニーズID'] + ' ' + (h.n['呼び名'] || '') + '\n　' + needSummary_(h.n) + (h.j.soft.length ? '\n　△' + h.j.soft.join('／') : '');
+      }).join('\n') + '\n詳しくは「物件 ' + p['物件ID'] + '」';
+      var r = linePost_('message/push', { to: u, messages: [txt_(t)] });
+      if (r.getResponseCode() === 200) sent++;
+      else log_('担当者へのお知らせ失敗（友だち未追加の可能性）: ' + r.getResponseCode());
+    });
+    return txt_('💡 ' + p['物件ID'] + ' に合いそうなニーズが' + hits.length + '件あり、担当者' + sent + '人に個別でお知らせしました。');
+  }
+  if (src.type !== 'user') return mentionTxt_(text, users.slice(0, 10));
+  return txt_(text);
+}
+
+function asDate_(v) {
+  return v instanceof Date ? v : new Date(v || now_());
+}
+
+// ---------------- 検索 ----------------
+
+function search_(ev, text) {
+  text = String(text || '').trim();
+  if (text.length < 2) return txt_('探したい条件を書いてください。\n例：検索 梅田周辺 マンション 5000万以内 2LDK以上 新耐震');
+  var n = readNeedText_(text);
+  if (!n || !n.is_search) return txt_('条件を読み取れませんでした。エリア・種別・予算などを書いて送ってください。\n「ヘルプ」で使い方を表示します。');
+  var wish = taishinWish_(text);
+  if (wish) n.taishin = wish;
+
+  var who = nameOf_(ev.source);
+  var need = needRow_(n, { '担当者': who, '担当者ID': ev.source.userId || '', '登録日': now_() });
+  var hits = searchProps_(need);
+
+  // ニーズとして保存（同じ人の同じ条件は上書き）
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  var needId;
+  try {
+    var dup = null;
+    rows_(CONFIG.SHEETS.NEEDS).forEach(function (r) {
+      if (String(r['状態']) === '有効' && String(r['担当者ID']) === String(need['担当者ID']) && needSummary_(r) === needSummary_(need)) dup = r;
+    });
+    if (dup) {
+      needId = dup['ニーズID'];
+      update_(CONFIG.SHEETS.NEEDS, dup._row, { '登録日': now_(), '呼び名': need['呼び名'] });
+    } else {
+      needId = nextId_(CONFIG.SHEETS.NEEDS, 'ニーズID', 'N');
+      need['ニーズID'] = needId;
+      append_(CONFIG.SHEETS.NEEDS, need);
+    }
+  } finally {
+    lock.releaseLock();
+  }
+
+  var head = '🔎 ' + needSummary_(need);
+  var body;
+  if (!hits.length) {
+    body = '今は合う物件がありません。';
+  } else {
+    var exact = hits.filter(function (h) { return !h.j.soft.length; }).length;
+    body = '見つかりました：ぴったり' + exact + '件' + (hits.length - exact ? '・少し外れ(△)' + (hits.length - exact) + '件' : '') +
+      (hits.length > CONFIG.MAX_RESULTS ? '（上位' + CONFIG.MAX_RESULTS + '件を表示）' : '') + '\n\n' +
+      hits.slice(0, CONFIG.MAX_RESULTS).map(function (h) { return propLine_(h.p, h.j); }).join('\n\n') +
+      '\n\n詳しくは「物件 S0001」のように送ってください';
+  }
+  var gray = '';
+  if (String(need['耐震']) === '新耐震のみ') {
+    var g = hits.filter(function (h) { return /耐震(要確認|不明)/.test(h.j.soft.join()); }).length;
+    if (g) gray = '\n※1981〜83年築などで耐震が「要確認」の物件を△で含めています（建築確認日の確認が必要）';
+  }
+  var tail = '\n\n📝 ニーズ ' + needId + ' として保存しました。今後この条件に合う物件が登録されたらお知らせします（不要なら「ニーズ終了 ' + needId + '」）';
+  return txt_(head + '\n' + body + gray + tail);
+}
+
+// ---------------- コマンド ----------------
+
+function helpText_() {
+  return [
+    '📘 使い方',
+    '■ 物件の登録',
+    '　物件資料のPDF（または写真）をこのトークに送るだけ',
+    '■ 物件を探す',
+    '　「検索」に続けて条件を書く。お客さんのLINEを貼り付けてもOK',
+    '　例：検索 梅田周辺 マンション 5000万以内 2LDK以上 新耐震',
+    '　（1対1のトークなら「検索」なしでそのまま送れます）',
+    '■ 合う物件のお知らせ',
+    '　検索した条件は「ニーズ」として保存され、あとで合う物件が登録されると知らせます',
+    '■ その他',
+    '　新着 … 最近登録された物件',
+    '　物件 S0001 … 詳しい情報と資料のリンク',
+    '　修正 S0001 価格 4180 … 登録内容を直す',
+    '　商談中 S0001／成約 S0001／終了 S0001／販売中 S0001',
+    '　ニーズ一覧 ／ ニーズ終了 N0001',
+    '※お客さんの名前や電話番号は書かずに送るのがおすすめです（電話番号は自動で伏せます）'
+  ].join('\n');
+}
+
+var EDIT_KEYS = {
+  '価格': '価格(万円)', '金額': '価格(万円)', '種別': '種別', '物件名': '物件名', '名前': '物件名', '所在地': '所在地', '住所': '所在地',
+  '駅': '最寄駅', '最寄駅': '最寄駅', '徒歩': '徒歩(分)', '間取り': '間取り', '専有面積': '専有面積(㎡)', '面積': '専有面積(㎡)',
+  '土地面積': '土地面積(㎡)', '建物面積': '建物面積(㎡)', '築年月': '築年月', '築年': '築年月', '耐震': '耐震', '構造': '構造',
+  '階': '所在階', '所在階': '所在階', '利回り': '利回り(%)', '取引態様': '取引態様', '元付': '元付業者', '元付業者': '元付業者', '特徴': '特徴'
+};
+
+function command_(ev, t) {
+  var m;
+  if (/^(ヘルプ|help|使い方)$/i.test(t)) return txt_(helpText_());
+  if (/^(新着|最新|一覧)$/.test(t)) return txt_(latest_());
+  if ((m = t.match(/^(?:物件\s*)?(S\d{1,6})$/i))) return txt_(detail_(m[1].toUpperCase()));
+  if ((m = t.match(/^(販売中|商談中|成約|終了)\s*(S\d{1,6})$/i))) return txt_(setStatus_(m[2].toUpperCase(), m[1]));
+  if ((m = t.match(/^修正\s*(S\d{1,6})\s+(\S+?)\s*[:：]?\s+([\s\S]+)$/i))) return txt_(editProp_(m[1].toUpperCase(), m[2], m[3].trim()));
+  if (/^ニーズ(一覧)?$/.test(t)) return txt_(needList_());
+  if ((m = t.match(/^ニーズ(?:終了|削除)\s*(N\d{1,6})$/i))) return txt_(closeNeed_(m[1].toUpperCase()));
+  return null;
+}
+
+function padId_(id) {
+  var m = String(id).match(/^([SN])(\d+)$/);
+  return m ? m[1] + ('0000' + Number(m[2])).slice(-4) : id;
+}
+
+function latest_() {
+  var all = rows_(CONFIG.SHEETS.PROPS).filter(function (p) { return ['成約', '終了'].indexOf(String(p['状態'])) < 0; });
+  if (!all.length) return 'まだ物件がありません。PDFを送ると登録されます。';
+  all.sort(function (a, b) { return idNum_(b['物件ID']) - idNum_(a['物件ID']); });
+  return '🆕 新着（販売中・商談中 ' + all.length + '件のうち新しい順）\n\n' +
+    all.slice(0, 8).map(function (p) { return propLine_(p) + (String(p['状態']) === '商談中' ? '\n　※商談中' : ''); }).join('\n\n');
+}
+
+function detail_(id) {
+  var p = findRow_(CONFIG.SHEETS.PROPS, '物件ID', padId_(id));
+  if (!p) return id + ' は見つかりません。';
+  var keys = ['状態', '種別', '物件名', '価格(万円)', '所在地', '最寄駅', '徒歩(分)', '間取り', '専有面積(㎡)', '土地面積(㎡)',
+    '建物面積(㎡)', '築年月', '耐震', '構造', '所在階', '利回り(%)', '取引態様', '元付業者', '特徴'];
+  var lines = keys.filter(function (k) { return p[k] !== '' && p[k] !== null; }).map(function (k) {
+    var v = p[k] instanceof Date ? fmt_(p[k], 'yyyy-MM') : p[k];
+    return k.replace(/\(.+\)/, '') + '：' + v + (k === '価格(万円)' ? '万円' : k === '徒歩(分)' ? '分' : /㎡/.test(k) ? '㎡' : k === '利回り(%)' ? '%' : '');
+  });
+  return '🏠 ' + p['物件ID'] + '\n' + lines.join('\n') +
+    '\n登録：' + (p['登録者'] || '?') + '（' + fmt_(asDate_(p['登録日']), 'M/d') + '）' +
+    (p['PDF'] ? '\n資料：' + p['PDF'] : '');
+}
+
+function setStatus_(id, status) {
+  var p = findRow_(CONFIG.SHEETS.PROPS, '物件ID', padId_(id));
+  if (!p) return id + ' は見つかりません。';
+  update_(CONFIG.SHEETS.PROPS, p._row, { '状態': status, '更新日': now_() });
+  return p['物件ID'] + '（' + (p['物件名'] || p['種別']) + '）を「' + status + '」にしました。' +
+    (status === '成約' || status === '終了' ? '\n今後の検索には出ません。' : '');
+}
+
+function editProp_(id, key, value) {
+  var p = findRow_(CONFIG.SHEETS.PROPS, '物件ID', padId_(id));
+  if (!p) return id + ' は見つかりません。';
+  var col = EDIT_KEYS[key.replace(/\(.+\)$/, '')];
+  if (!col) return '「' + key + '」は直せる項目にありません。\n直せる項目：' + Object.keys(EDIT_KEYS).filter(function (k, i, a) {
+    return a.indexOf(k) === i;
+  }).slice(0, 20).join('・');
+  var v = value;
+  if (/万円|\(分\)|㎡|\(%\)/.test(col)) {
+    var x = String(value).replace(/,/g, '');
+    var oku = x.match(/(\d+(?:\.\d+)?)\s*億\s*(\d+)?/);
+    v = oku ? Number(oku[1]) * 10000 + (Number(oku[2]) || 0) : num_(x);
+    if (v === '') return '数字で送ってください（例：修正 ' + p['物件ID'] + ' 価格 4180）';
+  }
+  var upd = {};
+  upd[col] = col === '築年月' ? "'" + v : v;
+  upd['更新日'] = now_();
+  if (col === '築年月' || col === '種別') {
+    upd['耐震'] = taishinOf_(col === '種別' ? v : p['種別'], col === '築年月' ? v : p['築年月'], '', '');
+  }
+  update_(CONFIG.SHEETS.PROPS, p._row, upd);
+  var shown = col === '価格(万円)' ? manYen_(v) : v;
+  return p['物件ID'] + ' の' + col.replace(/\(.+\)/, '') + 'を「' + shown + '」に直しました。' + (upd['耐震'] ? '（耐震：' + upd['耐震'] + '）' : '');
+}
+
+function needList_() {
+  var all = rows_(CONFIG.SHEETS.NEEDS).filter(function (n) { return String(n['状態']) === '有効'; });
+  if (!all.length) return '保存中のニーズはありません。「検索 ○○」で条件を送ると保存されます。';
+  all.sort(function (a, b) { return idNum_(b['ニーズID']) - idNum_(a['ニーズID']); });
+  return '📝 保存中のニーズ ' + all.length + '件（新しい順）\n\n' + all.slice(0, 15).map(function (n) {
+    return n['ニーズID'] + '（' + (n['担当者'] || '?') + 'さん／' + fmt_(asDate_(n['登録日']), 'M/d') + '）' + (n['呼び名'] || '') + '\n　' + needSummary_(n);
+  }).join('\n') + (all.length > 15 ? '\n…ほか' + (all.length - 15) + '件（シート「ニーズ」で全部見られます）' : '');
+}
+
+function closeNeed_(id) {
+  var n = findRow_(CONFIG.SHEETS.NEEDS, 'ニーズID', padId_(id));
+  if (!n) return id + ' は見つかりません。';
+  update_(CONFIG.SHEETS.NEEDS, n._row, { '状態': '終了' });
+  return n['ニーズID'] + ' を終了しました。今後はお知らせしません。';
+}

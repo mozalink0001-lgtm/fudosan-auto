@@ -1,0 +1,318 @@
+// 物件共有（業者グループ用）の Apps Script を、Google と LINE と Gemini の代わりの偽物で動かすテスト。
+// 実行: node share/tests/harness.js
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const assert = require('assert');
+
+let NOW = new Date(Date.UTC(2026, 11, 7, 1, 0)); // 2026-12-07 10:00 JST
+const RealDate = Date;
+class FakeDate extends RealDate {
+  constructor(...a) { if (a.length === 0) super(NOW.getTime()); else super(...a); }
+  static now() { return NOW.getTime(); }
+}
+
+// ---- Spreadsheet ----
+class Range {
+  constructor(sh, r, c, nr, nc) { Object.assign(this, { sh, r, c, nr: nr || 1, nc: nc || 1 }); }
+  getValues() {
+    const out = [];
+    for (let i = 0; i < this.nr; i++) {
+      const row = [];
+      for (let j = 0; j < this.nc; j++) row.push(((this.sh.data[this.r - 1 + i] || [])[this.c - 1 + j]) ?? '');
+      out.push(row);
+    }
+    return out;
+  }
+  setValues(v) { v.forEach((row, i) => row.forEach((x, j) => this.sh.set(this.r + i, this.c + j, x))); return this; }
+  setValue(x) { this.sh.set(this.r, this.c, x); return this; }
+  setFontWeight() { return this; } setBackground() { return this; } setDataValidation() { return this; }
+}
+// シートは「'」で始まる文字を文字列として保存する（先頭の ' は表示されない）
+const store = x => (typeof x === 'string' && x.startsWith("'")) ? x.slice(1) : x;
+class Sheet {
+  constructor(name) { this.name = name; this.data = []; }
+  set(r, c, v) { while (this.data.length < r) this.data.push([]); this.data[r - 1][c - 1] = store(v); }
+  getLastRow() { return this.data.length; }
+  getLastColumn() { return Math.max(0, ...this.data.map(r => r.length)); }
+  getRange(r, c, nr, nc) { return new Range(this, r, c, nr, nc); }
+  appendRow(row) { this.data.push(row.map(store)); }
+  setFrozenRows() {}
+}
+const book = { sheets: {}, getSheetByName(n) { return this.sheets[n] || null; },
+  insertSheet(n) { return (this.sheets[n] = new Sheet(n)); }, getId() { return 'BOOK1'; },
+  getSheets() { return Object.values(this.sheets); }, deleteSheet() {} };
+
+// ---- Drive ----
+const driveFiles = [];
+const folder = { createFile(blob) { const f = { name: blob.name, shared: false, getUrl: () => 'https://drive.google.com/file/d/F' + driveFiles.length,
+  setSharing() { f.shared = true; } }; driveFiles.push(f); return f; } };
+
+// ---- LINE と Gemini の偽物 ----
+const calls = [];
+const groupMembers = { G1: ['U1', 'U2', 'U4'] };
+const names = { U1: '田中', U2: '佐藤', U3: '部外者', U4: '鈴木' };
+const gemini = { docs: [], needs: [], prompts: [] };
+let replyFails = false;
+function blob(bytes, type) {
+  return { name: '', type, getBytes: () => bytes, getContentType() { return this.type; }, setContentType(t) { this.type = t; return this; },
+    setName(n) { this.name = n; return this; } };
+}
+function fakeFetch(url, opt) {
+  opt = opt || {};
+  calls.push({ url, opt });
+  const res = (code, body) => ({ getResponseCode: () => code, getContentText: () => JSON.stringify(body), getBlob: () => blob([1, 2, 3], 'application/octet-stream') });
+  let m;
+  if (url.includes('generativelanguage.googleapis.com')) {
+    const payload = JSON.parse(opt.payload);
+    const parts = payload.contents[0].parts;
+    const isDoc = parts.some(p => p.inline_data);
+    gemini.prompts.push(parts.map(p => p.text || '').join(''));
+    const out = isDoc ? gemini.docs.shift() : gemini.needs.shift();
+    assert.ok(out !== undefined, 'Gemini の答えを用意し忘れ');
+    return res(200, { candidates: [{ content: { parts: [{ text: JSON.stringify(out) }] } }] });
+  }
+  if (url.includes('/message/reply')) return res(replyFails ? 400 : 200, {});
+  if (url.includes('/message/push')) return res(200, {});
+  if (url.includes('api-data.line.me')) return res(200, {});
+  if ((m = url.match(/group\/(\w+)\/member\/(\w+)$/))) {
+    return (groupMembers[m[1]] || []).includes(m[2]) ? res(200, { displayName: names[m[2]] }) : res(404, {});
+  }
+  if ((m = url.match(/profile\/(\w+)$/))) return res(200, { displayName: names[m[1]] });
+  return res(200, {});
+}
+
+const props = {};
+const cache = {};
+const ctx = {
+  Date: FakeDate, console, JSON, Math, String, Number, Object, Array, RegExp, parseInt, isFinite, Infinity,
+  PropertiesService: { getScriptProperties: () => ({ getProperty: k => (k in props ? props[k] : null), setProperty: (k, v) => { props[k] = v; } }) },
+  CacheService: { getScriptCache: () => ({ get: k => cache[k] || null, put: (k, v) => { cache[k] = v; } }) },
+  SpreadsheetApp: {
+    getActive: () => book, openById: () => book,
+    getUi: () => ({ alert: () => {} }),
+    newDataValidation: () => ({ requireValueInList() { return this; }, build() { return {}; } })
+  },
+  DriveApp: { createFolder: () => ({ getId: () => 'FOLDER1' }), getFolderById: () => folder,
+    Access: { ANYONE_WITH_LINK: 'A' }, Permission: { VIEW: 'V' } },
+  UrlFetchApp: { fetch: fakeFetch },
+  Utilities: {
+    sleep() {},
+    base64Encode: () => 'AAA',
+    formatDate(d0, tz, p) {
+      const x = new RealDate(d0.getTime() + 9 * 3600000);
+      const pad = (n, l = 2) => String(n).padStart(l, '0');
+      const map = { yyyy: x.getUTCFullYear(), MM: pad(x.getUTCMonth() + 1), M: x.getUTCMonth() + 1, dd: pad(x.getUTCDate()),
+        d: x.getUTCDate(), HH: pad(x.getUTCHours()), mm: pad(x.getUTCMinutes()), ss: pad(x.getUTCSeconds()) };
+      return p.replace(/yyyy|MM|M|dd|d|HH|mm|ss/g, t => map[t]);
+    }
+  },
+  LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
+  ScriptApp: { getService: () => ({ getUrl: () => 'https://script.google.com/macros/s/X/exec' }) },
+  ContentService: { createTextOutput: t => ({ text: t, setMimeType() { return this; } }), MimeType: { JSON: 'json' } },
+  HtmlService: { createHtmlOutput: h => ({ html: h }) }
+};
+vm.createContext(ctx);
+const dir = path.join(__dirname, '..', 'gas');
+for (const f of ['Config.gs', 'Sheets.gs', 'Gemini.gs', 'Match.gs', 'Line.gs', 'WebApp.gs', 'Setup.gs']) {
+  vm.runInContext(fs.readFileSync(path.join(dir, f), 'utf8'), ctx, { filename: f });
+}
+const run = code => vm.runInContext(code, ctx);
+const rows = name => run(`rows_(${JSON.stringify(name)})`);
+let evSeq = 0;
+function send(source, ev) {
+  const before = calls.length;
+  const e = Object.assign({ webhookEventId: 'E' + (++evSeq), source, replyToken: 'RT' + evSeq }, ev);
+  run('doPost')({ parameter: { line: props.LINE_WEBHOOK_KEY }, postData: { contents: JSON.stringify({ events: [e] }) } });
+  const mine = calls.slice(before).filter(c => /message\/(reply|push)$/.test(c.url));
+  return mine.map(c => ({ kind: c.url.split('/').pop(), body: JSON.parse(c.opt.payload) }));
+}
+const G = uid => ({ type: 'group', groupId: 'G1', userId: uid });
+const U = uid => ({ type: 'user', userId: uid });
+const text = t => ({ type: 'message', message: { id: 'M' + evSeq, type: 'text', text: t } });
+const pdf = name => ({ type: 'message', message: { id: 'M' + evSeq, type: 'file', fileName: name } });
+const image = () => ({ type: 'message', message: { id: 'M' + evSeq, type: 'image' } });
+const allText = out => out.flatMap(o => o.body.messages.map(m => m.text)).join('\n---\n');
+
+// ===== 耐震の判定 =====
+const tai = (k, b, kk, t) => run(`taishinOf_(${JSON.stringify(k)}, ${JSON.stringify(b)}, ${JSON.stringify(kk || '')}, ${JSON.stringify(t || '')})`);
+assert.strictEqual(tai('マンション', '1981-05'), '旧耐震');
+assert.strictEqual(tai('マンション', '1981-06'), '要確認');
+assert.strictEqual(tai('マンション', '1983-12'), '要確認');
+assert.strictEqual(tai('マンション', '1984-01'), '新耐震');
+assert.strictEqual(tai('マンション', '昭和57年3月'), '要確認');
+assert.strictEqual(tai('戸建', '昭和50年'), '旧耐震');
+assert.strictEqual(tai('戸建', '平成元年4月'), '新耐震');
+assert.strictEqual(tai('マンション', '1982-03', '1981-08-10'), '新耐震', '建築確認日が優先');
+assert.strictEqual(tai('マンション', '1982-03', '1981-04-01'), '旧耐震');
+assert.strictEqual(tai('マンション', '1980-01', '', '耐震基準適合証明書あり'), '新耐震');
+assert.strictEqual(tai('土地', ''), '対象外');
+assert.strictEqual(tai('マンション', ''), '不明');
+assert.strictEqual(run('taishinWish_("旧耐震でもOK")'), '問わない');
+assert.strictEqual(run('taishinWish_("できれば新耐震で")'), '新耐震のみ');
+assert.strictEqual(run('maskPersonal_("山田です 090-1234-5678 a.b@ex.com 予算5000万")'), '山田です （電話） （メール） 予算5000万');
+
+// ===== 初期設定・グループ登録 =====
+run('setupAll()');
+props.LINE_TOKEN = 'lt'; props.GEMINI_API_KEY = 'gk';
+assert.ok(props.JOIN_CODE && props.LINE_WEBHOOK_KEY && props.FOLDER_PDF);
+
+let out = send(G('U1'), { type: 'join' });
+assert.match(allText(out), /登録 ○○○○/);
+out = send(G('U1'), text('検索 梅田'));
+assert.strictEqual(out.length, 0, '未登録のグループには反応しない');
+out = send(G('U1'), text('登録 WRONGCODE'));
+assert.strictEqual(out.length, 0, '違うコードには反応しない');
+out = send(G('U1'), text('登録 ' + props.JOIN_CODE));
+assert.match(allText(out), /登録しました/);
+assert.deepStrictEqual(JSON.parse(props.GROUP_IDS), ['G1']);
+
+out = send(G('U2'), text('お疲れ様です！明日の内見よろしくお願いします'));
+assert.strictEqual(out.length, 0, 'グループのふつうの会話には反応しない');
+
+// ===== 検索（物件なし）→ ニーズ保存 =====
+gemini.needs.push({ is_search: true, label: '30代ご夫婦・梅田', kinds: ['マンション'], areas: ['梅田', '大阪駅', '北区'],
+  budget_max_man: 5000, rooms_min: 2, taishin: '問わない' });
+out = send(G('U1'), text('検索\n（お客さんのLINE）\n梅田あたりで5000万くらいまで、2LDK以上、できれば新耐震で！\n連絡は090-1111-2222まで'));
+let t = allText(out);
+assert.match(t, /今は合う物件がありません/);
+assert.match(t, /ニーズ N0001 として保存/);
+assert.ok(!gemini.prompts.pop().includes('090-1111-2222'), '電話番号は AI に送らない');
+let needs = rows('ニーズ');
+assert.strictEqual(needs.length, 1);
+assert.strictEqual(needs[0]['耐震'], '新耐震のみ', '文章の「新耐震」を拾う（AIの読み落とし対策）');
+assert.strictEqual(needs[0]['担当者'], '田中');
+assert.strictEqual(needs[0]['担当者ID'], 'U1');
+
+// ===== PDF 登録 → 過去のニーズに当たる =====
+gemini.docs.push({ properties: [
+  { kind: 'マンション', name: '梅田グランドハイツ 503号室', price_man: 4800, address: '大阪府大阪市北区中崎西2丁目', station: '中崎町駅',
+    walk_min: 4, layout: '2LDK', area_m2: 62.5, built: '1982-10', structure: 'SRC造', floor: '5階／11階建', deal_type: '専任媒介', agent: '○○不動産' },
+  { kind: 'マンション', name: '北区レトロマンション 201', price_man: 2980, address: '大阪府大阪市北区天神橋5丁目', station: '天神橋筋六丁目駅',
+    walk_min: 6, layout: '3LDK', area_m2: 70, built: '1978-04' }
+] });
+out = send(G('U2'), pdf('マイソク_梅田.pdf'));
+t = allText(out);
+assert.match(t, /📥 登録しました/);
+assert.match(t, /S0001 マンション｜梅田グランドハイツ/);
+assert.match(t, /4,800万円・2LDK・62.5㎡/);
+assert.match(t, /1982年築・耐震要確認/);
+assert.ok(!/◎/.test(t), '登録の返事には検索の印を付けない');
+assert.match(t, /S0002/);
+const hit = out[0].body.messages.find(m => m.type === 'textV2');
+assert.ok(hit, '担当者にメンションしてお知らせ');
+assert.match(hit.text, /S0001 に合いそうな過去のニーズ/);
+assert.match(hit.text, /N0001（田中さん/);
+assert.match(hit.text, /耐震要確認/);
+assert.strictEqual(hit.substitution.u0.mentionee.userId, 'U1');
+assert.ok(!/S0002 に合いそう/.test(JSON.stringify(out)), '旧耐震は新耐震希望の人に案内しない');
+let ps = rows('物件');
+assert.strictEqual(ps.length, 2);
+assert.strictEqual(ps[0]['耐震'], '要確認');
+assert.strictEqual(ps[1]['耐震'], '旧耐震');
+assert.strictEqual(ps[0]['登録者'], '佐藤');
+assert.strictEqual(ps[0]['築年月'], '1982-10');
+assert.ok(driveFiles[0].shared && driveFiles[0].name === 'マイソク_梅田.pdf');
+assert.match(String(rows('ニーズ')[0]['ヒット物件']), /S0001/);
+
+// 同じ PDF がもう一度回ってきた → 似た物件の警告
+gemini.docs.push({ properties: [{ kind: 'マンション', name: '梅田グランドハイツ 503号室', price_man: 4780, area_m2: 62.5, built: '1982-10' }] });
+out = send(G('U4'), pdf('別業者から.pdf'));
+assert.match(allText(out), /似た物件が登録済みです：S0001/);
+assert.ok(!out[0].body.messages.some(m => m.type === 'textV2'), '重ね登録ではニーズ案内を出さない');
+run(`setStatus_("S0003", "終了")`);
+
+// 物件資料でない写真 → 何も返さない
+gemini.docs.push({ properties: [] });
+out = send(G('U2'), image());
+assert.strictEqual(out.length, 0);
+
+// ===== 修正 → 耐震が付け直される =====
+out = send(G('U2'), text('修正 S1 築年月 1985-04'));
+assert.match(allText(out), /築年月を「1985-04」に直しました。（耐震：新耐震）/);
+out = send(G('U2'), text('修正 S0002 価格 2,880万'));
+assert.match(allText(out), /価格を「2,880万円」/);
+out = send(G('U2'), text('修正 S0002 価格 1億2000'));
+assert.match(allText(out), /価格を「1.2億円」/);
+run(`editProp_("S0002", "価格", "2880")`);
+
+// ===== 同じ人の同じ条件 → ニーズは増えず、今度は ◎ で見つかる =====
+gemini.needs.push({ is_search: true, label: '30代ご夫婦・梅田', kinds: ['マンション'], areas: ['梅田', '大阪駅', '北区'],
+  budget_max_man: 5000, rooms_min: 2, taishin: '新耐震のみ' });
+out = send(G('U1'), text('探して 梅田 マンション 5000万 2LDK 新耐震'));
+t = allText(out);
+assert.match(t, /ぴったり1件/);
+assert.match(t, /◎ S0001/);
+assert.ok(!/S0002/.test(t), '旧耐震は出さない');
+assert.strictEqual(rows('ニーズ').length, 1);
+
+// メンションで呼んでも検索できる
+gemini.needs.push({ is_search: true, label: '投資家', kinds: [], areas: ['北区'], budget_max_man: 3000, taishin: '問わない' });
+out = send(G('U4'), { type: 'message', message: { id: 'MM', type: 'text', text: '@物件くん 北区で3000万以内', mention: { mentionees: [{ isSelf: true, index: 0, length: 5 }] } } });
+t = allText(out);
+assert.match(t, /◎ S0002/);
+assert.match(t, /ニーズ N0002/);
+
+// ===== 1対1トーク =====
+out = send(U('U3'), text('梅田 マンション'));
+assert.strictEqual(out.length, 0, 'グループのメンバーでない人には反応しない');
+gemini.needs.push({ is_search: true, label: '単身', kinds: ['マンション'], areas: ['中崎町'], budget_max_man: 4500, taishin: '問わない' });
+out = send(U('U1'), text('中崎町で4500万まで'));
+t = allText(out);
+assert.match(t, /△ S0001/);
+assert.match(t, /予算300万円オーバー/);
+
+// ===== 状態・一覧・詳細 =====
+out = send(G('U2'), text('新着'));
+assert.match(allText(out), /S0002[\s\S]*S0001/);
+out = send(G('U2'), text('物件 S0001'));
+t = allText(out);
+assert.match(t, /耐震：新耐震/);
+assert.match(t, /資料：https:\/\/drive/);
+out = send(G('U2'), text('成約 S0001'));
+assert.match(allText(out), /「成約」にしました/);
+gemini.needs.push({ is_search: true, label: '30代ご夫婦・梅田', kinds: ['マンション'], areas: ['梅田', '大阪駅', '北区'],
+  budget_max_man: 5000, rooms_min: 2, taishin: '新耐震のみ' });
+out = send(G('U1'), text('検索 梅田 マンション 5000万 2LDK 新耐震'));
+assert.match(allText(out), /今は合う物件がありません/, '成約済みは出さない');
+out = send(G('U1'), text('ニーズ一覧'));
+assert.match(allText(out), /保存中のニーズ 3件/);
+out = send(G('U1'), text('ニーズ終了 N1'));
+assert.match(allText(out), /N0001 を終了/);
+
+// 終了したニーズには案内しない
+gemini.docs.push({ properties: [{ kind: 'マンション', name: '梅田新築', price_man: 4900, address: '大阪府大阪市北区', layout: '3LDK', area_m2: 75, built: '2020-01' }] });
+out = send(G('U2'), pdf('新築.pdf'));
+assert.ok(!/N0001/.test(JSON.stringify(out)));
+
+// ===== お知らせ先「担当者だけ」 → 1対1にプッシュ =====
+props.HIT_NOTIFY = '担当者だけ';
+gemini.docs.push({ properties: [{ kind: 'マンション', name: '天満ハイツ', price_man: 2500, address: '大阪府大阪市北区天満', built: '1999-01' }] });
+out = send(G('U2'), pdf('天満.pdf'));
+t = JSON.stringify(out);
+const push = out.find(o => o.kind === 'push');
+assert.ok(push && push.body.to === 'U4', '担当者（鈴木さん）に個別で送る');
+assert.match(push.body.messages[0].text, /N0002/);
+assert.match(allText(out.filter(o => o.kind === 'reply')), /担当者1人に個別でお知らせしました/);
+props.HIT_NOTIFY = 'グループ';
+
+// ===== LINE の再送は無視 =====
+const before = rows('物件').length;
+gemini.docs.push({ properties: [{ kind: '土地', name: '豊中市土地', price_man: 3000 }] });
+const ev = { webhookEventId: 'SAME', source: G('U2'), replyToken: 'RTX', type: 'message', message: { id: 'MX', type: 'file', fileName: 'x.pdf' } };
+run('doPost')({ parameter: { line: props.LINE_WEBHOOK_KEY }, postData: { contents: JSON.stringify({ events: [ev] }) } });
+run('doPost')({ parameter: { line: props.LINE_WEBHOOK_KEY }, postData: { contents: JSON.stringify({ events: [ev] }) } });
+assert.strictEqual(rows('物件').length, before + 1);
+assert.strictEqual(rows('物件').pop()['耐震'], '対象外');
+
+// 合言葉なしの呼び出しは何もしない
+run('doPost')({ parameter: { line: 'WRONG' }, postData: { contents: JSON.stringify({ events: [ev] }) } });
+
+// 返信できなかったときはプッシュで送る
+replyFails = true;
+out = send(G('U2'), text('ヘルプ'));
+assert.ok(out.some(o => o.kind === 'push' && o.body.to === 'G1'));
+replyFails = false;
+
+if (process.env.SHOW) { for (const c of calls.filter(c => /message\/(reply|push)$/.test(c.url)).slice(4, 9)) for (const m of JSON.parse(c.opt.payload).messages) console.log(m.text + '\n======'); }
+console.log('OK: 物件共有のテストがすべて通りました');
