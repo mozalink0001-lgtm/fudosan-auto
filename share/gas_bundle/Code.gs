@@ -169,7 +169,7 @@ function geminiJson_(parts, schema) {
   var saved = prop_('GEMINI_MODEL');   // 以前の版が覚えた混雑しやすい最新モデルは使わない
   var first = (saved && saved !== 'gemini-flash-latest') ? saved : CONFIG.GEMINI_DEFAULT_MODEL;
   var queue = [first, first];          // 混雑（503）なら、同じモデルで1回だけ待ってやり直す
-  var listed = false, tried = 0, last = '', start = Date.now();
+  var listed = false, tried = 0, last = '', start = Date.now(), attempts = [];
   var addOthers = function () {         // 混雑・提供終了のときは、ほかの Flash 系モデルに切り替える
     if (listed) return;
     listed = true;
@@ -180,6 +180,7 @@ function geminiJson_(parts, schema) {
   while (queue.length && tried < 8 && Date.now() - start < 100000) {
     var m = queue.shift();
     tried++;
+    var t1 = Date.now();
     var res = UrlFetchApp.fetch(GEMINI_API + '/models/' + m + ':generateContent', {
       method: 'post', contentType: 'application/json', muteHttpExceptions: true,
       headers: { 'x-goog-api-key': key },
@@ -189,12 +190,13 @@ function geminiJson_(parts, schema) {
       })
     });
     var code = res.getResponseCode(), body = {};
+    attempts.push(m + '=' + code + '(' + ((Date.now() - t1) / 1000).toFixed(1) + '秒)');
     try { body = JSON.parse(res.getContentText()); } catch (e) { body = {}; }
     if (code === 200) {
       try {
         var text = body.candidates[0].content.parts.map(function (p) { return p.text || ''; }).join('');
         var out = JSON.parse(text);
-        if (m !== first) log_('Gemini: ' + first + ' が使えなかったため ' + m + ' で処理（' + last.slice(0, 80) + '）');
+        if (attempts.length > 1) log_('Gemini 試行: ' + attempts.join(' → '));
         return out;
       } catch (e) {
         last = m + ': 応答を読めませんでした';
@@ -216,6 +218,7 @@ function geminiJson_(parts, schema) {
     }
     break;   // 鍵の間違いなどは、何度やっても同じ
   }
+  log_('Gemini 試行: ' + attempts.join(' → ') + ' すべて失敗');
   throw new Error(String(last).split(key).join('***'));
 }
 

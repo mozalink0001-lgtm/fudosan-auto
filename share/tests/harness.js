@@ -360,7 +360,7 @@ gemini.used = []; gemini.busy = ['gemini-2.5-flash'];
 gemini.needs.push({ ok: 1 });
 assert.deepStrictEqual(run('geminiJson_([{text: "x"}], {})'), { ok: 1 });
 assert.deepStrictEqual(gemini.used, ['gemini-2.5-flash', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'], '1回待ってやり直し、だめなら次のモデル');
-assert.ok(rows('ログ').some(r => /gemini-2.5-flash-lite で処理/.test(r['内容'])));
+assert.ok(rows('ログ').some(r => /Gemini 試行: gemini-2.5-flash=503\(\d+\.\d秒\) → gemini-2.5-flash=503.* → gemini-2.5-flash-lite=200/.test(r['内容'])));
 gemini.used = []; gemini.busy = ['gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'];
 gemini.needs.push({ ok: 2 });
 assert.deepStrictEqual(run('geminiJson_([{text: "x"}], {})'), { ok: 2 });
