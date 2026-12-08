@@ -167,7 +167,10 @@ function geminiJson_(parts, schema) {
   var key = prop_('GEMINI_API_KEY');
   if (!key) throw new Error('Gemini の APIキーが未設定です（メニュー「② 鍵を保存」）');
   var saved = prop_('GEMINI_MODEL');   // 以前の版が覚えた混雑しやすい最新モデルは使わない
-  var first = (saved && saved !== 'gemini-flash-latest') ? saved : CONFIG.GEMINI_DEFAULT_MODEL;
+  // このキーでは既定モデルが使えず（404）、別のモデルで成功したときは、それを覚えて最初から使う
+  var first = prop_('GEMINI_WORKING_MODEL') ||
+    ((saved && saved !== 'gemini-flash-latest') ? saved : CONFIG.GEMINI_DEFAULT_MODEL);
+  var gone = false;                    // 最初のモデルが「使えない（404）」だったか
   var queue = [first, first];          // 混雑（503）なら、同じモデルで1回だけ待ってやり直す
   var listed = false, tried = 0, last = '', start = Date.now(), attempts = [];
   var addOthers = function () {         // 混雑・提供終了のときは、ほかの Flash 系モデルに切り替える
@@ -196,7 +199,8 @@ function geminiJson_(parts, schema) {
       try {
         var text = body.candidates[0].content.parts.map(function (p) { return p.text || ''; }).join('');
         var out = JSON.parse(text);
-        if (attempts.length > 1) log_('Gemini 試行: ' + attempts.join(' → '));
+        if (gone && m !== first) setProp_('GEMINI_WORKING_MODEL', m);
+        if (attempts.length > 1) log_('Gemini 試行: ' + attempts.join(' → ') + (gone ? '（次から ' + m + ' を使います）' : ''));
         return out;
       } catch (e) {
         last = m + ': 応答を読めませんでした';
@@ -207,7 +211,12 @@ function geminiJson_(parts, schema) {
     last = m + ': HTTP ' + code + ' ' + msg;
     if ((code === 404 || code === 400) && /model/i.test(msg)) {
       queue = queue.filter(function (x) { return x !== m; });
-      if (m === first && prop_('GEMINI_MODEL')) PropertiesService.getScriptProperties().deleteProperty('GEMINI_MODEL');
+      if (m === first) {
+        gone = true;
+        var sp = PropertiesService.getScriptProperties();
+        if (prop_('GEMINI_MODEL')) sp.deleteProperty('GEMINI_MODEL');
+        if (prop_('GEMINI_WORKING_MODEL')) sp.deleteProperty('GEMINI_WORKING_MODEL');
+      }
       addOthers();
       continue;
     }

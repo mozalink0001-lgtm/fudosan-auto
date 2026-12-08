@@ -52,7 +52,7 @@ const folder = { createFile(blob) { const n = driveFiles.length; const f = { nam
 const calls = [];
 const groupMembers = { G1: ['U1', 'U2', 'U4'] };
 const names = { U1: '田中', U2: '佐藤', U3: '部外者', U4: '鈴木' };
-const gemini = { docs: [], needs: [], prompts: [], busy: [], used: [] };
+const gemini = { docs: [], needs: [], prompts: [], busy: [], gone: [], used: [] };
 let replyFails = false;
 function blob(bytes, type) {
   return { name: '', type, getBytes: () => bytes, getContentType() { return this.type; }, setContentType(t) { this.type = t; return this; },
@@ -70,6 +70,7 @@ function fakeFetch(url, opt) {
       { name: 'models/gemini-3-flash-image', supportedGenerationMethods: ['generateContent'] }] });
     const model = url.match(/models\/([^:]+):/)[1];
     gemini.used.push(model);
+    if (gemini.gone.includes(model)) return res(404, { error: { message: 'models/' + model + ' is not found for API version v1beta' } });
     if (gemini.busy.includes(model)) return res(503, { error: { message: 'This model is currently experiencing high demand.' } });
     const payload = JSON.parse(opt.payload);
     if (/2\.5-flash/.test(model)) assert.strictEqual(payload.generationConfig.thinkingConfig.thinkingBudget, 0);
@@ -95,7 +96,7 @@ const dialogs = [];
 const cache = {};
 const ctx = {
   Date: FakeDate, console, JSON, Math, String, Number, Object, Array, RegExp, parseInt, isFinite, Infinity,
-  PropertiesService: { getScriptProperties: () => ({ getProperty: k => (k in props ? props[k] : null), setProperty: (k, v) => { props[k] = v; } }) },
+  PropertiesService: { getScriptProperties: () => ({ getProperty: k => (k in props ? props[k] : null), setProperty: (k, v) => { props[k] = v; }, deleteProperty: k => { delete props[k]; } }) },
   CacheService: { getScriptCache: () => ({ get: k => cache[k] || null, put: (k, v) => { cache[k] = v; } }) },
   SpreadsheetApp: {
     getActive: () => book, openById: () => book,
@@ -369,5 +370,25 @@ gemini.used = []; gemini.busy = ['gemini-flash-latest', 'gemini-2.5-flash', 'gem
 assert.throws(() => run('geminiJson_([{text: "x"}], {})'), /503/);
 assert.ok(!gemini.used.includes('gemini-3-flash-image'), '画像用モデルは使わない');
 gemini.busy = [];
+
+// ===== このキーでは既定モデルが使えない（404）とき：成功したモデルを覚える =====
+gemini.used = []; gemini.gone = ['gemini-2.5-flash', 'gemini-2.5-flash-lite'];
+gemini.needs.push({ ok: 3 });
+assert.deepStrictEqual(run('geminiJson_([{text: "x"}], {})'), { ok: 3 });
+assert.deepStrictEqual(gemini.used, ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-flash-latest']);
+assert.ok(rows('ログ').some(r => /次から gemini-flash-latest を使います/.test(r['内容'])));
+gemini.used = [];
+gemini.needs.push({ ok: 4 });
+assert.deepStrictEqual(run('geminiJson_([{text: "x"}], {})'), { ok: 4 });
+assert.deepStrictEqual(gemini.used, ['gemini-flash-latest'], '2回目からは最初から使えるモデル');
+// 覚えたモデルも使えなくなったら、忘れて選び直す
+gemini.used = []; gemini.gone = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-flash-latest'];
+gemini.needs.push({ ok: 5 });
+assert.deepStrictEqual(run('geminiJson_([{text: "x"}], {})'), { ok: 5 });
+assert.strictEqual(gemini.used[gemini.used.length - 1], 'gemini-3-flash');
+gemini.used = []; gemini.gone = [];
+gemini.needs.push({ ok: 6 });
+run('geminiJson_([{text: "x"}], {})');
+assert.deepStrictEqual(gemini.used, ['gemini-3-flash']);
 
 console.log('OK: 物件共有のテストがすべて通りました');
