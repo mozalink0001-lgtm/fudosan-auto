@@ -97,7 +97,7 @@ const cache = {};
 const ctx = {
   Date: FakeDate, console, JSON, Math, String, Number, Object, Array, RegExp, parseInt, isFinite, Infinity,
   PropertiesService: { getScriptProperties: () => ({ getProperty: k => (k in props ? props[k] : null), setProperty: (k, v) => { props[k] = v; }, deleteProperty: k => { delete props[k]; } }) },
-  CacheService: { getScriptCache: () => ({ get: k => cache[k] || null, put: (k, v) => { cache[k] = v; } }) },
+  CacheService: { getScriptCache: () => ({ get: k => cache[k] || null, put: (k, v) => { cache[k] = v; }, remove: k => { delete cache[k]; } }) },
   SpreadsheetApp: {
     getActive: () => book, openById: () => book,
     getUi: () => ({ alert: () => { throw new Error('alert は待ち時間で時間切れになるので使わない'); }, showModalDialog: (h, t) => { dialogs.push({ h, t }); } }),
@@ -304,6 +304,48 @@ assert.match(t, /予算300万円オーバー/);
 out = send(G('U2'), text('新着'));
 assert.match(allText(out), /S0002[\s\S]*S0001/);
 assert.ok(cards(out).length >= 2 && cards(out).every(c => buttons(c)[0].type === 'uri'), '新着にも資料ボタン');
+
+// ===== まとめ（表の形のカード）・すぐ押せるボタン =====
+out = send(G('U2'), text('まとめ'));
+let flex = out[0].body.messages.find(m => m.type === 'flex');
+assert.match(flex.altText, /物件まとめ（\d+件）/);
+let tbl = flex.contents.contents[0];
+assert.strictEqual(tbl.size, 'giga');
+let trs = tbl.body.contents.filter(r => r.action);
+assert.ok(trs.length >= 2 && trs.every(r => r.action.type === 'uri' && /drive/.test(r.action.uri)), '行をタップで資料');
+assert.ok(!JSON.stringify(flex).includes('docs.google.com/spreadsheets'), 'シートのリンクは出さない');
+assert.match(tbl.header.contents[1].text, /販売中 \d+件/);
+const last = out[0].body.messages[out[0].body.messages.length - 1];
+assert.deepStrictEqual(last.quickReply.items.map(i => i.action.text), ['検索', 'まとめ', '新着', '使い方']);
+out = send(G('U2'), text('一覧'));
+assert.ok(out[0].body.messages.some(m => m.type === 'flex' && /物件まとめ/.test(m.altText)), '一覧でもまとめ');
+out = send(G('U2'), text('まとめ 土地'));
+assert.match(allText(out), /土地の販売中の物件はまだありません/);
+out = send(G('U2'), text('まとめ ほげ'));
+assert.match(allText(out), /という種類は見つかりません/);
+// 30件あっても、カードの大きさの上限に収める
+const many = run('rows_("物件").length');
+for (let i = 0; i < 40; i++) run(`append_("物件", {"物件ID": "S9${String(i).padStart(3, '0')}", "状態": "販売中", "種別": "収益一棟", "物件名": "テストビル${i}号館", "価格(万円)": ${10000 + i * 100}, "最寄駅": "森下駅", "徒歩(分)": 3, "PDF": "https://drive.google.com/file/d/X${i}/view"})`);
+out = send(G('U2'), text('まとめ'));
+flex = out[0].body.messages.find(m => m.type === 'flex');
+assert.ok(Buffer.byteLength(JSON.stringify(flex)) < 50000, 'LINE の上限（50KB）以内: ' + Buffer.byteLength(JSON.stringify(flex)));
+assert.ok(flex.contents.contents.length >= 3);
+const shownRows = flex.contents.contents.reduce((n, b) => n + b.body.contents.filter(r => r.action).length, 0);
+if (shownRows < 42) assert.match(allText(out), /種類でしぼると/);
+// 片付け（テスト用の行を消す）
+run('rows_("物件").filter(function (p) { return /^S9/.test(p["物件ID"]); }).forEach(function (p) { update_("物件", p._row, {"状態": "終了"}); })');
+
+// 「検索」ボタンだけ押す → 次のメッセージを条件として受け取る
+out = send(G('U1'), text('検索'));
+assert.match(allText(out), /探したい条件を、このあと送ってください/);
+out = send(G('U2'), text('おつかれさまです'));
+assert.strictEqual(out.length, 0, 'ほかの人の会話には反応しない');
+gemini.needs.push({ is_search: true, label: '一棟', kinds: ['収益一棟'], areas: ['森下'] });
+out = send(G('U1'), text('森下 一棟'));
+assert.match(allText(out), /🔎/);
+out = send(G('U1'), text('ありがとう'));
+assert.strictEqual(out.length, 0, '1回探したら普段どおり');
+send(G('U1'), text('ニーズ終了 N0004'));   // 後のテストに影響しないよう片付け
 out = send(G('U2'), text('物件 S0001'));
 t = allText(out);
 assert.match(t, /耐震：新耐震/);

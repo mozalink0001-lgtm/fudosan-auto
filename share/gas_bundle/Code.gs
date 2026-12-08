@@ -654,10 +654,19 @@ function linePost_(path, body) {
 function answer_(ev, messages) {
   messages = [].concat(messages).filter(Boolean).slice(0, 5);
   if (!messages.length) return;
+  var i = messages.length - 1;   // 最後の吹き出しの下に、すぐ押せるボタンを出す
+  if (!messages[i].quickReply) messages[i] = Object.assign({}, messages[i], { quickReply: quickReply_() });
   var res = linePost_('message/reply', { replyToken: ev.replyToken, messages: messages });
   if (res.getResponseCode() === 200) return;
   log_('返信できずプッシュで送信: ' + res.getResponseCode() + ' ' + String(res.getContentText()).slice(0, 200));
   linePost_('message/push', { to: talkId_(ev.source), messages: messages });
+}
+
+/** 返事の下に出すボタン（押すとその言葉を送ったのと同じ）。 */
+function quickReply_() {
+  return { items: ['検索', 'まとめ', '新着', '使い方'].map(function (w) {
+    return { type: 'action', action: { type: 'message', label: w, text: w } };
+  }) };
 }
 
 function txt_(text) {
@@ -752,9 +761,22 @@ function handleLineEvent_(ev) {
   if (res) return answer_(ev, res);
 
   var s = text.match(/^(?:検索|探して|さがして|条件)[\s:：、]*([\s\S]*)$/);
-  if (s) return answer_(ev, search_(ev, s[1]));
+  if (s && s[1].trim().length < 2 && src.userId) {
+    // 「検索」ボタンだけ押されたら、その人の次のメッセージを条件として受け取る
+    CacheService.getScriptCache().put(waitKey_(src), '1', 600);
+    return answer_(ev, txt_('🔎 探したい条件を、このあと送ってください（10分以内）。\nお客さんのLINEを貼り付けてもOKです。\n例：名古屋市東区 一棟 1億5000万以内 新耐震'));
+  }
+  if (s) { CacheService.getScriptCache().remove(waitKey_(src)); return answer_(ev, search_(ev, s[1])); }
+  if (src.userId && CacheService.getScriptCache().get(waitKey_(src))) {
+    CacheService.getScriptCache().remove(waitKey_(src));
+    return answer_(ev, search_(ev, text));
+  }
   if (mentioned || !inGroup) return answer_(ev, search_(ev, text));
   // グループのふつうの会話には反応しない
+}
+
+function waitKey_(src) {
+  return 'wait_' + talkId_(src) + '_' + (src.userId || '');
 }
 
 function normalize_(t) {
@@ -992,10 +1014,11 @@ function helpText_() {
     '■ 物件を探す',
     '　「検索」に続けて条件を書く。お客さんのLINEを貼り付けてもOK',
     '　例：検索 梅田周辺 マンション 5000万以内 2LDK以上 新耐震',
-    '　（1対1のトークなら「検索」なしでそのまま送れます）',
+    '　（「検索」ボタンを押してから、条件だけ送ってもOK）',
     '■ 合う物件のお知らせ',
     '　検索した条件は「ニーズ」として保存され、あとで合う物件が登録されると知らせます',
     '■ その他',
+    '　まとめ … 物件の一覧表（「まとめ 一棟」のように種類でしぼれます）',
     '　新着 … 最近登録された物件',
     '　物件 S0001 … 詳しい情報と資料のリンク',
     '　修正 S0001 価格 4180 … 登録内容を直す',
@@ -1015,7 +1038,8 @@ var EDIT_KEYS = {
 function command_(ev, t) {
   var m;
   if (/^(ヘルプ|help|使い方)$/i.test(t)) return txt_(helpText_());
-  if (/^(新着|最新|一覧)$/.test(t)) return latest_();
+  if (/^(新着|最新)$/.test(t)) return latest_();
+  if ((m = t.match(/^(?:まとめ|一覧|物件一覧)\s*(\S*)$/))) return summary_(m[1]);
   if ((m = t.match(/^(?:物件\s*)?(S\d{1,6})$/i))) return txt_(detail_(m[1].toUpperCase()));
   if ((m = t.match(/^(販売中|商談中|成約|終了)\s*(S\d{1,6})$/i))) return txt_(setStatus_(m[2].toUpperCase(), m[1]));
   if ((m = t.match(/^修正\s*(S\d{1,6})\s+(\S+?)\s*[:：]?\s+([\s\S]+)$/i))) return txt_(editProp_(m[1].toUpperCase(), m[2], m[3].trim()));
@@ -1100,6 +1124,93 @@ function closeNeed_(id) {
   if (!n) return id + ' は見つかりません。';
   update_(CONFIG.SHEETS.NEEDS, n._row, { '状態': '終了' });
   return n['ニーズID'] + ' を終了しました。今後はお知らせしません。';
+}
+
+// ---------------- 物件のまとめ（表の形のカード） ----------------
+
+var KIND_SHORT = { 'マンション': 'マンション', '戸建': '戸建', '土地': '土地', '収益一棟': '一棟', '収益区分': '区分', '店舗・事務所': '店舗等', 'その他': 'その他' };
+
+/** 「まとめ 一棟」などの言葉を種別に直す。 */
+function kindsOf_(word) {
+  var w = String(word || '');
+  if (!w) return null;
+  if (/^収益$/.test(w)) return ['収益一棟', '収益区分'];
+  if (/一棟|ビル|アパート/.test(w)) return ['収益一棟'];
+  if (/区分/.test(w)) return ['収益区分'];
+  if (/マンション|ﾏﾝｼｮﾝ|マンシ/.test(w)) return ['マンション'];
+  if (/戸建|一戸建|いっこ|家/.test(w)) return ['戸建'];
+  if (/土地/.test(w)) return ['土地'];
+  if (/店舗|事務所|テナント/.test(w)) return ['店舗・事務所'];
+  if (/その他/.test(w)) return ['その他'];
+  return [];
+}
+
+function summary_(word) {
+  var kinds = kindsOf_(word);
+  if (kinds && !kinds.length) return txt_('「' + word + '」という種類は見つかりません。\n例：まとめ 一棟／まとめ 区分／まとめ マンション／まとめ 戸建／まとめ 土地');
+  var all = rows_(CONFIG.SHEETS.PROPS).filter(function (p) {
+    return ['成約', '終了'].indexOf(String(p['状態'])) < 0 && (!kinds || kinds.indexOf(String(p['種別'])) >= 0);
+  });
+  var label = kinds ? kinds.join('・') : '';
+  if (!all.length) return txt_((label ? label + 'の' : '') + '販売中の物件はまだありません。PDFを送ると登録されます。');
+  all.sort(function (a, b) {
+    var ka = CONFIG.KINDS.indexOf(String(a['種別'])), kb = CONFIG.KINDS.indexOf(String(b['種別']));
+    return ka !== kb ? ka - kb : (Number(b['価格(万円)']) || 0) - (Number(a['価格(万円)']) || 0);
+  });
+  var selling = all.filter(function (p) { return String(p['状態']) !== '商談中'; }).length;
+  var counts = {};
+  all.forEach(function (p) { counts[p['種別']] = (counts[p['種別']] || 0) + 1; });
+  var countText = CONFIG.KINDS.filter(function (k) { return counts[k]; }).map(function (k) { return (KIND_SHORT[k] || k) + ' ' + counts[k]; }).join('・');
+  var title = '📊 物件まとめ' + (label ? '（' + label + '）' : '');
+  var sub = '販売中 ' + selling + '件' + (all.length - selling ? '・商談中 ' + (all.length - selling) + '件' : '') + '\n' + countText;
+
+  var PER = 12, bubbles = [], size = 0, shown = 0;
+  for (var i = 0; i < all.length && bubbles.length < 10; i += PER) {
+    var page = all.slice(i, i + PER);
+    var b = tableBubble_(title, sub, page, bubbles.length + 1, Math.ceil(all.length / PER));
+    var len = JSON.stringify(b).length * 1.2;   // 日本語はバイト数が増えるので多めに見積もる
+    if (size + len > 45000) break;              // LINE のカードの大きさの上限（50KB）に収める
+    size += len;
+    bubbles.push(b);
+    shown += page.length;
+  }
+  var msgs = [{ type: 'flex', altText: title + '（' + all.length + '件）', contents: { type: 'carousel', contents: bubbles } }];
+  if (shown < all.length) msgs.push(txt_('※ 全' + all.length + '件のうち ' + shown + '件を表示しています。「まとめ 一棟」のように種類でしぼると全部見られます。'));
+  return msgs;
+}
+
+function tableBubble_(title, sub, page, no, pages) {
+  var cell = function (text, flex, opt) {
+    return Object.assign({ type: 'text', text: String(text || '－'), size: 'xs', flex: flex, wrap: true, color: '#333333' }, opt || {});
+  };
+  var head = { type: 'box', layout: 'horizontal', spacing: 'sm', paddingAll: '6px', backgroundColor: '#2e7d5b', contents: [
+    cell('種別', 2, { color: '#ffffff', weight: 'bold' }), cell('物件名', 5, { color: '#ffffff', weight: 'bold' }),
+    cell('価格', 3, { color: '#ffffff', weight: 'bold', align: 'end' }), cell('駅・徒歩', 4, { color: '#ffffff', weight: 'bold' })] };
+  var rows = page.map(function (p, i) {
+    var url = String(p['PDF'] || '');
+    var talks = String(p['状態']) === '商談中';
+    var station = String(p['最寄駅'] || '').replace(/駅$/, '');
+    var where = station ? station + (p['徒歩(分)'] ? ' ' + p['徒歩(分)'] + '分' : '') : shortAddr_(p['所在地']);
+    var meta = [p['物件ID'], p['利回り(%)'] ? p['利回り(%)'] + '%' : '', talks ? '商談中' : ''].filter(String).join('・');
+    return { type: 'box', layout: 'horizontal', spacing: 'sm', paddingAll: '6px',
+      backgroundColor: i % 2 ? '#f3f7f5' : '#ffffff',
+      action: /^https:\/\//.test(url) ? { type: 'uri', label: '資料', uri: url } : { type: 'message', label: '詳しく', text: '物件 ' + p['物件ID'] },
+      contents: [
+        cell(KIND_SHORT[p['種別']] || p['種別'], 2, { color: '#666666' }),
+        { type: 'box', layout: 'vertical', flex: 5, contents: [
+          cell(p['物件名'] || '(名称なし)', 0, { weight: 'bold', color: talks ? '#999999' : '#222222' }),
+          cell(meta, 0, { size: 'xxs', color: talks ? '#c0392b' : '#888888' })] },
+        cell(manYen_(p['価格(万円)']).replace(/円$/, ''), 3, { align: 'end', weight: 'bold' }),
+        cell(where, 4)] };
+  });
+  return {
+    type: 'bubble', size: 'giga',
+    header: { type: 'box', layout: 'vertical', paddingBottom: '8px', contents: [
+      { type: 'text', text: title + (pages > 1 ? '　' + no + '/' + pages : ''), weight: 'bold', size: 'md' },
+      { type: 'text', text: sub, size: 'xs', color: '#666666', wrap: true }] },
+    body: { type: 'box', layout: 'vertical', paddingAll: '0px', contents: [head].concat(rows).concat([
+      { type: 'text', text: '行をタップすると資料（PDF）が開きます', size: 'xxs', color: '#999999', margin: 'md', align: 'center' }]), paddingBottom: '8px' }
+  };
 }
 
 // ===================== WebApp.gs =====================
