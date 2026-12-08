@@ -35,8 +35,8 @@ var CONFIG = {
 
   // 検索結果に出す件数
   MAX_RESULTS: 5,
-  // この日数より古いニーズには、新着物件の案内を出さない（シートで「状態」を「有効」に戻せば再開）
-  NEED_DAYS: 120,
+  // この日数より古いニーズには、新着物件の案内を出さない。0 なら期限なし（「ニーズ終了」で止めるまでずっと案内する）
+  NEED_DAYS: 0,
   // 「少しだけ外れ（△）」として出す幅
   SLACK: { budget: 1.1, walk: 3, area: 0.9 },
 
@@ -596,12 +596,12 @@ function searchProps_(need) {
 
 /** 物件に合う有効なニーズを返す。 */
 function needsFor_(p) {
-  var limit = now_().getTime() - CONFIG.NEED_DAYS * 86400000;
+  var limit = CONFIG.NEED_DAYS ? now_().getTime() - CONFIG.NEED_DAYS * 86400000 : 0;
   var out = [];
   rows_(CONFIG.SHEETS.NEEDS).forEach(function (n) {
     if (String(n['状態']) !== '有効') return;
     var d = n['登録日'] instanceof Date ? n['登録日'].getTime() : Date.parse(n['登録日']);
-    if (d && d < limit) return;
+    if (limit && d && d < limit) return;
     var j = judge_(p, n);
     if (j) out.push({ n: n, j: j });
   });
