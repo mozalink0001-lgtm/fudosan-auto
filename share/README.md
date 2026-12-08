@@ -88,7 +88,7 @@
 4. 左の歯車「プロジェクトの設定」→「『appsscript.json』マニフェスト ファイルをエディタで表示する」をオン → 左に出た `appsscript.json` の中身を [`share/gas_bundle/appsscript.json`](gas_bundle/appsscript.json) に置き換えて保存
 5. スプレッドシートを再読み込み → メニュー「物件共有」→「① 初期設定」（初回は Google の許可画面が出るので許可）
 6. Apps Script の右上「デプロイ」→「新しいデプロイ」→ 種類「ウェブアプリ」、次のユーザーとして実行「自分」、アクセスできるユーザー「全員」→ デプロイ → 出てきた URL（…/exec）をメモ
-7. スプレッドシートのメニュー「② 鍵を保存」→ LINEのトークン、GeminiのAPIキー、ウェブアプリのURLを順に貼る
+7. スプレッドシートのメニュー「② 鍵を保存」→ 出てきた画面に LINEのトークン、GeminiのAPIキー、ウェブアプリのURLを貼って「保存」
 8. メニュー「③ LINEに貼るURLと登録コードを表示」→ 出てきた URL を LINE Developers の「Webhook URL」に貼って「検証」→ 成功ならOK
 9. メニュー「状態チェック」で ❌ がないか確認
 

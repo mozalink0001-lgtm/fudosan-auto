@@ -83,6 +83,7 @@ function fakeFetch(url, opt) {
 }
 
 const props = {};
+const dialogs = [];
 const cache = {};
 const ctx = {
   Date: FakeDate, console, JSON, Math, String, Number, Object, Array, RegExp, parseInt, isFinite, Infinity,
@@ -90,7 +91,7 @@ const ctx = {
   CacheService: { getScriptCache: () => ({ get: k => cache[k] || null, put: (k, v) => { cache[k] = v; } }) },
   SpreadsheetApp: {
     getActive: () => book, openById: () => book,
-    getUi: () => ({ alert: () => {} }),
+    getUi: () => ({ alert: () => { throw new Error('alert は待ち時間で時間切れになるので使わない'); }, showModalDialog: (h, t) => { dialogs.push({ h, t }); } }),
     newDataValidation: () => ({ requireValueInList() { return this; }, build() { return {}; } })
   },
   DriveApp: { createFolder: () => ({ getId: () => 'FOLDER1' }), getFolderById: () => folder,
@@ -110,7 +111,7 @@ const ctx = {
   LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
   ScriptApp: { getService: () => ({ getUrl: () => 'https://script.google.com/macros/s/X/exec' }) },
   ContentService: { createTextOutput: t => ({ text: t, setMimeType() { return this; } }), MimeType: { JSON: 'json' } },
-  HtmlService: { createHtmlOutput: h => ({ html: h }) }
+  HtmlService: { createHtmlOutput: h => ({ html: h, setWidth() { return this; }, setHeight() { return this; } }) }
 };
 vm.createContext(ctx);
 const dir = path.join(__dirname, '..', 'gas');
@@ -158,6 +159,27 @@ assert.strictEqual(run('maskPersonal_("山田です 090-1234-5678 a.b@ex.com 予
 run('setupAll()');
 props.LINE_TOKEN = 'lt'; props.GEMINI_API_KEY = 'gk';
 assert.ok(props.JOIN_CODE && props.LINE_WEBHOOK_KEY && props.FOLDER_PDF);
+assert.match(dialogs.pop().h.html, /初期設定が終わりました/);
+
+// 鍵の保存（入力フォーム → 保存ボタン）
+delete props.GEMINI_API_KEY; delete props.LINE_TOKEN;
+run('saveKeys()');
+assert.match(dialogs.pop().h.html, /saveKeysFromForm/);
+let m0 = run('saveKeysFromForm({LINE_TOKEN: " lt ", GEMINI_API_KEY: "", WEBAPP_URL: ""})');
+assert.match(m0, /まだ入っていないもの：GEMINI_API_KEY・WEBAPP_URL/);
+assert.strictEqual(props.LINE_TOKEN, 'lt');
+m0 = run('saveKeysFromForm({LINE_TOKEN: "", GEMINI_API_KEY: "gk", WEBAPP_URL: "https://script.google.com/macros/s/X/exec"})');
+assert.match(m0, /3つともそろいました/);
+assert.strictEqual(props.LINE_TOKEN, 'lt', '空欄は上書きしない');
+
+// 状態チェック（各項目をログに残す）
+gemini.needs.push({ ok: true });
+run('showCheck()');
+const chk = dialogs.pop().h.html;
+assert.match(chk, /✅ LINE\n/);
+assert.match(chk, /❌ LINEのWebhook URL/);
+assert.match(chk, /✅ Gemini/);
+assert.ok(rows('ログ').some(r => /状態チェック ✅ Gemini（\d+\.\d秒）/.test(r['内容'])));
 
 let out = send(G('U1'), { type: 'join' });
 assert.match(allText(out), /登録 ○○○○/);
