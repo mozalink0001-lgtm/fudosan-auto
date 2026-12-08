@@ -52,7 +52,7 @@ const folder = { createFile(blob) { const n = driveFiles.length; const f = { nam
 const calls = [];
 const groupMembers = { G1: ['U1', 'U2', 'U4'] };
 const names = { U1: '田中', U2: '佐藤', U3: '部外者', U4: '鈴木' };
-const gemini = { docs: [], needs: [], prompts: [] };
+const gemini = { docs: [], needs: [], prompts: [], busy: [], used: [] };
 let replyFails = false;
 function blob(bytes, type) {
   return { name: '', type, getBytes: () => bytes, getContentType() { return this.type; }, setContentType(t) { this.type = t; return this; },
@@ -64,6 +64,13 @@ function fakeFetch(url, opt) {
   const res = (code, body) => ({ getResponseCode: () => code, getContentText: () => JSON.stringify(body), getBlob: () => blob([1, 2, 3], 'application/octet-stream') });
   let m;
   if (url.includes('generativelanguage.googleapis.com')) {
+    if (url.endsWith('/models?pageSize=200')) return res(200, { models: [
+      { name: 'models/gemini-3-flash', supportedGenerationMethods: ['generateContent'] },
+      { name: 'models/gemini-3-flash-lite', supportedGenerationMethods: ['generateContent'] },
+      { name: 'models/gemini-3-flash-image', supportedGenerationMethods: ['generateContent'] }] });
+    const model = url.match(/models\/([^:]+):/)[1];
+    gemini.used.push(model);
+    if (gemini.busy.includes(model)) return res(503, { error: { message: 'This model is currently experiencing high demand.' } });
     const payload = JSON.parse(opt.payload);
     const parts = payload.contents[0].parts;
     const isDoc = parts.some(p => p.inline_data);
@@ -347,4 +354,19 @@ assert.ok(out.some(o => o.kind === 'push' && o.body.to === 'G1'));
 replyFails = false;
 
 if (process.env.SHOW) { for (const c of calls.filter(c => /message\/(reply|push)$/.test(c.url)).slice(4, 9)) for (const m of JSON.parse(c.opt.payload).messages) console.log(m.text + '\n======'); }
+// ===== Gemini が混んでいるとき =====
+gemini.used = []; gemini.busy = ['gemini-flash-latest'];
+gemini.needs.push({ ok: 1 });
+assert.deepStrictEqual(run('geminiJson_([{text: "x"}], {})'), { ok: 1 });
+assert.deepStrictEqual(gemini.used, ['gemini-flash-latest', 'gemini-flash-latest', 'gemini-2.5-flash'], '1回待ってやり直し、だめなら次のモデル');
+assert.ok(rows('ログ').some(r => /gemini-2.5-flash で処理/.test(r['内容'])));
+gemini.used = []; gemini.busy = ['gemini-flash-latest', 'gemini-2.5-flash', 'gemini-flash-lite-latest'];
+gemini.needs.push({ ok: 2 });
+assert.deepStrictEqual(run('geminiJson_([{text: "x"}], {})'), { ok: 2 });
+assert.strictEqual(gemini.used.pop(), 'gemini-3-flash', '今使えるモデルを問い合わせて使う');
+gemini.used = []; gemini.busy = ['gemini-flash-latest', 'gemini-2.5-flash', 'gemini-flash-lite-latest', 'gemini-3-flash', 'gemini-3-flash-lite'];
+assert.throws(() => run('geminiJson_([{text: "x"}], {})'), /503/);
+assert.ok(!gemini.used.includes('gemini-3-flash-image'), '画像用モデルは使わない');
+gemini.busy = [];
+
 console.log('OK: 物件共有のテストがすべて通りました');

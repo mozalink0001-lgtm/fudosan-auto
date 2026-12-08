@@ -8,12 +8,19 @@ var GEMINI_API = 'https://generativelanguage.googleapis.com/v1beta';
 function geminiJson_(parts, schema) {
   var key = prop_('GEMINI_API_KEY');
   if (!key) throw new Error('Gemini の APIキーが未設定です（メニュー「② 鍵を保存」）');
-  var models = [prop_('GEMINI_MODEL') || CONFIG.GEMINI_DEFAULT_MODEL];
-  var tried = {}, last = '';
-  for (var i = 0; i < models.length && i < 6; i++) {
-    var m = models[i];
-    if (tried[m]) continue;
-    tried[m] = true;
+  var first = prop_('GEMINI_MODEL') || CONFIG.GEMINI_DEFAULT_MODEL;
+  var queue = [first, first];          // 混雑（503）なら、同じモデルで1回だけ待ってやり直す
+  var listed = false, tried = 0, last = '', start = Date.now();
+  var addOthers = function () {         // 混雑・提供終了のときは、ほかの Flash 系モデルに切り替える
+    if (listed) return;
+    listed = true;
+    CONFIG.GEMINI_FALLBACKS.concat(flashModels_(key)).forEach(function (n) {
+      if (n !== first && queue.indexOf(n) < 0) queue.push(n);
+    });
+  };
+  while (queue.length && tried < 8 && Date.now() - start < 100000) {
+    var m = queue.shift();
+    tried++;
     var res = UrlFetchApp.fetch(GEMINI_API + '/models/' + m + ':generateContent', {
       method: 'post', contentType: 'application/json', muteHttpExceptions: true,
       headers: { 'x-goog-api-key': key },
@@ -27,8 +34,9 @@ function geminiJson_(parts, schema) {
     if (code === 200) {
       try {
         var text = body.candidates[0].content.parts.map(function (p) { return p.text || ''; }).join('');
-        if (prop_('GEMINI_MODEL') !== m) setProp_('GEMINI_MODEL', m);   // 次からはこのモデル
-        return JSON.parse(text);
+        var out = JSON.parse(text);
+        if (m !== first) log_('Gemini: ' + first + ' が使えなかったため ' + m + ' で処理（' + last.slice(0, 80) + '）');
+        return out;
       } catch (e) {
         last = m + ': 応答を読めませんでした';
         continue;
@@ -37,11 +45,17 @@ function geminiJson_(parts, schema) {
     var msg = String((body.error && body.error.message) || res.getContentText()).slice(0, 160);
     last = m + ': HTTP ' + code + ' ' + msg;
     if ((code === 404 || code === 400) && /model/i.test(msg)) {
-      models = models.concat(flashModels_(key));
+      queue = queue.filter(function (x) { return x !== m; });
+      if (m === first && prop_('GEMINI_MODEL')) PropertiesService.getScriptProperties().deleteProperty('GEMINI_MODEL');
+      addOthers();
       continue;
     }
-    if (code === 429 || code === 500 || code === 503) { Utilities.sleep(1500); continue; }
-    break;
+    if (code === 429 || code === 500 || code === 503) {
+      Utilities.sleep(queue[0] === m ? 3000 : 500);
+      if (queue[0] !== m) addOthers();
+      continue;
+    }
+    break;   // 鍵の間違いなどは、何度やっても同じ
   }
   throw new Error(String(last).split(key).join('***'));
 }
@@ -53,10 +67,10 @@ function flashModels_(key) {
   var names = (JSON.parse(res.getContentText()).models || []).filter(function (m) {
     return (m.supportedGenerationMethods || []).indexOf('generateContent') >= 0;
   }).map(function (m) { return String(m.name).replace(/^models\//, ''); }).filter(function (n) {
-    return /flash/.test(n) && !/lite|image|tts|live|audio|thinking|exp|preview/.test(n);
+    return /flash/.test(n) && !/image|tts|live|audio|thinking|exp|preview/.test(n);
   });
-  function ver(n) { var x = n.match(/gemini-(\d+(?:\.\d+)?)/); return x ? Number(x[1]) : 0; }
-  return names.sort(function (a, b) { return ver(b) - ver(a); });
+  function ver(n) { var x = n.match(/gemini-(\d+(?:\.\d+)?)/); return (x ? Number(x[1]) : 0) - (/lite/.test(n) ? 100 : 0); }
+  return names.sort(function (a, b) { return ver(b) - ver(a); }).slice(0, 4);   // 軽量版（lite）は最後
 }
 
 // ---------------- 物件資料（PDF・画像）の読み取り ----------------

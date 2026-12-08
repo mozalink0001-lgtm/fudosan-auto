@@ -33,7 +33,9 @@ var CONFIG = {
   // 「少しだけ外れ（△）」として出す幅
   SLACK: { budget: 1.1, walk: 3, area: 0.9 },
 
-  GEMINI_DEFAULT_MODEL: 'gemini-flash-latest'
+  GEMINI_DEFAULT_MODEL: 'gemini-flash-latest',
+  // 混雑で使えないときに順に試すモデル（このあと、今使える Flash 系を自動で問い合わせて足す）
+  GEMINI_FALLBACKS: ['gemini-2.5-flash', 'gemini-flash-lite-latest']
 };
 
 function prop_(key) {
