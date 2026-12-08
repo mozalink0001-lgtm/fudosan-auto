@@ -87,12 +87,14 @@ function groups_() {
 
 function handleLineEvent_(ev) {
   var src = ev.source || {};
+  if (ev.type === 'memberLeft') return memberLeft_(ev);   // 抜けた人（返信はしない）
   if (!ev.replyToken) return;
 
   if (ev.type === 'join') {
-    if (groups_().indexOf(talkId_(src)) >= 0) return answer_(ev, txt_(helpText_()));
+    if (groups_().indexOf(talkId_(src)) >= 0) return answer_(ev, helpCard_());
     return answer_(ev, txt_('招待ありがとうございます。\nこのグループで物件共有を使うには、管理者から聞いた「登録 ○○○○」をこのグループに送ってください。'));
   }
+  if (ev.type === 'memberJoined') return memberJoined_(ev);
   if (ev.type !== 'message') return;
   var msg = ev.message || {};
   var text = msg.type === 'text' ? normalize_(msg.text) : '';
@@ -108,7 +110,7 @@ function handleLineEvent_(ev) {
       setProp_('GROUP_IDS', JSON.stringify(gs));
       if (src.userId) addMember_(src.userId, 'グループ');
     }
-    return answer_(ev, txt_('登録しました ✅\n\n' + helpText_()));
+    return answer_(ev, [txt_('登録しました ✅'), helpCard_()]);
   }
   if (!allowed_(src)) return;   // 登録していないトークには反応しない
 
@@ -171,6 +173,39 @@ function allowed_(src) {
 function addMember_(uid, from) {
   if (!uid || findRow_(CONFIG.SHEETS.MEMBERS, 'userId', uid)) return;
   append_(CONFIG.SHEETS.MEMBERS, { userId: uid, '名前': '', '登録元': from, '登録日': now_() });
+}
+
+// ---------------- グループに入った人・抜けた人 ----------------
+
+/** 新しく入った人をメンバーに加えて、あいさつと使い方を返す（返信なので無料）。 */
+function memberJoined_(ev) {
+  var src = ev.source || {};
+  if (groups_().indexOf(talkId_(src)) < 0) return;
+  var ids = ((ev.joined && ev.joined.members) || []).filter(function (m) { return m.type === 'user' && m.userId; })
+    .map(function (m) { return m.userId; });
+  if (!ids.length) return;
+  ids.forEach(function (u) {
+    addMember_(u, 'グループ');
+    nameOf_({ type: src.type, groupId: src.groupId, roomId: src.roomId, userId: u });
+  });
+  return answer_(ev, [mentionTxt_('ようこそ！🏠\nこのグループでは、売買物件の資料を共有して、条件で探せます。\n使い方は下のカードを見てください。', ids.slice(0, 20)), helpCard_()]);
+}
+
+/** グループを抜けた人は、メンバーから外す（ほかの登録グループにまだいる人は残す）。 */
+function memberLeft_(ev) {
+  var src = ev.source || {};
+  if (groups_().indexOf(talkId_(src)) < 0) return;
+  ((ev.left && ev.left.members) || []).forEach(function (m) {
+    if (!m.userId) return;
+    var still = groups_().some(function (g) {
+      return g !== talkId_(src) && lineFetch_(LINE_API + 'group/' + g + '/member/' + m.userId).getResponseCode() === 200;
+    });
+    if (still) return;
+    var row = findRow_(CONFIG.SHEETS.MEMBERS, 'userId', m.userId);
+    if (!row) return;
+    sheet_(CONFIG.SHEETS.MEMBERS).deleteRow(row._row);
+    log_('グループを抜けたのでメンバーから外しました: ' + (row['名前'] || '(名前なし)'));
+  });
 }
 
 /** 送った人の表示名（シート「メンバー」に覚えておく）。 */
@@ -374,26 +409,51 @@ function propBubble_(p, j) {
 
 // ---------------- コマンド ----------------
 
-function helpText_() {
-  return [
-    '📘 使い方',
-    '■ 物件の登録',
-    '　物件資料のPDF（または写真）をこのトークに送るだけ',
-    '■ 物件を探す',
-    '　「検索」に続けて条件を書く。お客さんのLINEを貼り付けてもOK',
-    '　例：検索 梅田周辺 マンション 5000万以内 2LDK以上 新耐震',
-    '　（「検索」ボタンを押してから、条件だけ送ってもOK）',
-    '■ 合う物件のお知らせ',
-    '　検索した条件は「ニーズ」として保存され、あとで合う物件が登録されると知らせます',
-    '■ その他',
-    '　まとめ … 物件の一覧表（「まとめ 一棟」のように種類でしぼれます）',
-    '　新着 … 最近登録された物件',
-    '　物件 S0001 … 詳しい情報と資料のリンク',
-    '　修正 S0001 価格 4180 … 登録内容を直す',
-    '　商談中 S0001／成約 S0001／終了 S0001／販売中 S0001',
-    '　ニーズ一覧 ／ ニーズ終了 N0001',
-    '※お客さんの名前や電話番号は書かずに送るのがおすすめです（電話番号は自動で伏せます）'
-  ].join('\n');
+/** 使い方（見やすいカード）。 */
+function helpCard_() {
+  var GREEN = '#2e7d5b';
+  var section = function (icon, title, desc, examples) {
+    var c = [{ type: 'text', text: icon + ' ' + title, weight: 'bold', size: 'md', color: GREEN },
+             { type: 'text', text: desc, size: 'sm', wrap: true, color: '#333333', margin: 'xs' }];
+    if (examples && examples.length) {
+      c.push({ type: 'box', layout: 'vertical', margin: 'sm', paddingAll: '8px', cornerRadius: '6px', backgroundColor: '#f1f5f3',
+        contents: examples.map(function (e) { return { type: 'text', text: e, size: 'xs', wrap: true, color: '#555555' }; }) });
+    }
+    return { type: 'box', layout: 'vertical', margin: 'lg', contents: c };
+  };
+  var body = [
+    section('📥', '物件を登録する', '物件資料のPDF（写真でもOK）をこのグループに送るだけ。AIが読み取って登録します。'),
+    { type: 'separator', margin: 'lg' },
+    section('🔎', '物件を探す', '「検索」のあとに条件を書いて送ります。お客さんのLINEを貼り付けてもOK（名前は消してから）。',
+      ['検索 名古屋市東区 一棟 1.5億以内 新耐震', '下の［検索］ボタン → 条件だけ送ってもOK']),
+    { type: 'separator', margin: 'lg' },
+    section('💡', '合う物件のお知らせ', '探した条件は「ニーズ」として保存されます。あとで合う物件が登録されると、@で知らせます。'),
+    { type: 'separator', margin: 'lg' },
+    section('📊', '一覧を見る', '物件の一覧表を出します。行をタップすると資料が開きます。',
+      ['まとめ … 全部', 'まとめ 一棟 … 種類でしぼる', '新着 … 最近登録された物件']),
+    { type: 'separator', margin: 'lg' },
+    section('✏️', '直す・状態を変える', '読み取り間違いの修正や、商談の状況を変えられます。',
+      ['物件 S0001 … 詳しい情報', '修正 S0001 価格 10800', '商談中 S0001 ／ 成約 S0001 ／ 終了 S0001']),
+    { type: 'separator', margin: 'lg' },
+    section('📝', 'ニーズ（探している条件）', '保存した条件の確認と終了。',
+      ['ニーズ一覧', 'ニーズ終了 N0001'])
+  ];
+  var btn = function (label, text, primary) {
+    return { type: 'button', style: primary ? 'primary' : 'secondary', height: 'sm', color: primary ? GREEN : undefined,
+      action: { type: 'message', label: label, text: text } };
+  };
+  return {
+    type: 'flex', altText: '📘 使い方',
+    contents: {
+      type: 'bubble', size: 'mega',
+      header: { type: 'box', layout: 'vertical', backgroundColor: GREEN, paddingAll: '14px', contents: [
+        { type: 'text', text: '📘 使い方', weight: 'bold', size: 'lg', color: '#ffffff' },
+        { type: 'text', text: '物件の共有と検索', size: 'xs', color: '#e0efe8' }] },
+      body: { type: 'box', layout: 'vertical', paddingTop: '4px', contents: body.concat([
+        { type: 'text', text: '※電話番号・メールは自動で伏せますが、お客さんの名前は書かずに送ってください', size: 'xxs', color: '#999999', wrap: true, margin: 'xl' }]) },
+      footer: { type: 'box', layout: 'horizontal', spacing: 'sm', contents: [btn('検索する', '検索', true), btn('まとめを見る', 'まとめ')] }
+    }
+  };
 }
 
 var EDIT_KEYS = {
@@ -405,7 +465,7 @@ var EDIT_KEYS = {
 
 function command_(ev, t) {
   var m;
-  if (/^(ヘルプ|help|使い方)$/i.test(t)) return txt_(helpText_());
+  if (/^(ヘルプ|help|使い方)$/i.test(t)) return helpCard_();
   if (/^(新着|最新)$/.test(t)) return latest_();
   if ((m = t.match(/^(?:まとめ|一覧|物件一覧)\s*(\S*)$/))) return summary_(m[1]);
   if ((m = t.match(/^(?:物件\s*)?(S\d{1,6})$/i))) return txt_(detail_(m[1].toUpperCase()));

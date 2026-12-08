@@ -37,6 +37,7 @@ class Sheet {
   getLastColumn() { return Math.max(0, ...this.data.map(r => r.length)); }
   getRange(r, c, nr, nc) { return new Range(this, r, c, nr, nc); }
   appendRow(row) { this.data.push(row.map(store)); }
+  deleteRow(r) { this.data.splice(r - 1, 1); }
   setFrozenRows() {}
 }
 const book = { sheets: {}, getSheetByName(n) { return this.sheets[n] || null; },
@@ -346,6 +347,33 @@ assert.match(allText(out), /🔎/);
 out = send(G('U1'), text('ありがとう'));
 assert.strictEqual(out.length, 0, '1回探したら普段どおり');
 send(G('U1'), text('ニーズ終了 N0004'));   // 後のテストに影響しないよう片付け
+
+// ===== 使い方（見やすいカード） =====
+out = send(G('U2'), text('使い方'));
+let help = out[0].body.messages[0];
+assert.strictEqual(help.type, 'flex');
+assert.match(JSON.stringify(help), /物件を登録する[\s\S]*物件を探す[\s\S]*まとめ 一棟/);
+assert.ok(help.quickReply, '使い方の下にもボタン');
+
+// ===== 新しく入った人・抜けた人 =====
+groupMembers.G1 = (groupMembers.G1 || []).concat(['U9']); names.U9 = '新人さん';
+out = send(G('U1'), { type: 'memberJoined', joined: { members: [{ type: 'user', userId: 'U9' }] } });
+assert.strictEqual(out[0].body.messages[0].type, 'textV2', '入った人に @メンション であいさつ');
+assert.match(out[0].body.messages[0].text, /ようこそ/);
+assert.strictEqual(out[0].body.messages[1].type, 'flex');
+assert.strictEqual(rows('メンバー').find(r => r.userId === 'U9')['名前'], '新人さん');
+const nMembers = rows('メンバー').length;
+groupMembers.G1 = groupMembers.G1.filter(u => u !== 'U9');
+out = send(G('U9'), { type: 'memberLeft', left: { members: [{ type: 'user', userId: 'U9' }] }, replyToken: undefined });
+assert.strictEqual(out.length, 0, '抜けたときは何も送らない');
+assert.strictEqual(rows('メンバー').length, nMembers - 1);
+assert.ok(!rows('メンバー').some(r => r.userId === 'U9'), '抜けた人はメンバーから外す');
+assert.ok(rows('ログ').some(r => /メンバーから外しました: 新人さん/.test(r['内容'])));
+out = send(U('U9'), text('検索 梅田'));
+assert.strictEqual(out.length, 0, '抜けた人は1対1でも使えない');
+// 登録していないグループの出入りは無視
+out = send({ type: 'group', groupId: 'GX', userId: 'U8' }, { type: 'memberJoined', joined: { members: [{ type: 'user', userId: 'U8' }] } });
+assert.strictEqual(out.length, 0);
 out = send(G('U2'), text('物件 S0001'));
 t = allText(out);
 assert.match(t, /耐震：新耐震/);
