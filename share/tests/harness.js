@@ -72,6 +72,7 @@ function fakeFetch(url, opt) {
     gemini.used.push(model);
     if (gemini.busy.includes(model)) return res(503, { error: { message: 'This model is currently experiencing high demand.' } });
     const payload = JSON.parse(opt.payload);
+    if (/2\.5-flash/.test(model)) assert.strictEqual(payload.generationConfig.thinkingConfig.thinkingBudget, 0);
     const parts = payload.contents[0].parts;
     const isDoc = parts.some(p => p.inline_data);
     gemini.prompts.push(parts.map(p => p.text || '').join(''));
@@ -355,16 +356,16 @@ replyFails = false;
 
 if (process.env.SHOW) { for (const c of calls.filter(c => /message\/(reply|push)$/.test(c.url)).slice(4, 9)) for (const m of JSON.parse(c.opt.payload).messages) console.log(m.text + '\n======'); }
 // ===== Gemini が混んでいるとき =====
-gemini.used = []; gemini.busy = ['gemini-flash-latest'];
+gemini.used = []; gemini.busy = ['gemini-2.5-flash'];
 gemini.needs.push({ ok: 1 });
 assert.deepStrictEqual(run('geminiJson_([{text: "x"}], {})'), { ok: 1 });
-assert.deepStrictEqual(gemini.used, ['gemini-flash-latest', 'gemini-flash-latest', 'gemini-2.5-flash'], '1回待ってやり直し、だめなら次のモデル');
-assert.ok(rows('ログ').some(r => /gemini-2.5-flash で処理/.test(r['内容'])));
-gemini.used = []; gemini.busy = ['gemini-flash-latest', 'gemini-2.5-flash', 'gemini-flash-lite-latest'];
+assert.deepStrictEqual(gemini.used, ['gemini-2.5-flash', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'], '1回待ってやり直し、だめなら次のモデル');
+assert.ok(rows('ログ').some(r => /gemini-2.5-flash-lite で処理/.test(r['内容'])));
+gemini.used = []; gemini.busy = ['gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'];
 gemini.needs.push({ ok: 2 });
 assert.deepStrictEqual(run('geminiJson_([{text: "x"}], {})'), { ok: 2 });
 assert.strictEqual(gemini.used.pop(), 'gemini-3-flash', '今使えるモデルを問い合わせて使う');
-gemini.used = []; gemini.busy = ['gemini-flash-latest', 'gemini-2.5-flash', 'gemini-flash-lite-latest', 'gemini-3-flash', 'gemini-3-flash-lite'];
+gemini.used = []; gemini.busy = ['gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-3-flash', 'gemini-3-flash-lite'];
 assert.throws(() => run('geminiJson_([{text: "x"}], {})'), /503/);
 assert.ok(!gemini.used.includes('gemini-3-flash-image'), '画像用モデルは使わない');
 gemini.busy = [];

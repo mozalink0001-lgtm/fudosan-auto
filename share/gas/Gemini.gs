@@ -8,7 +8,8 @@ var GEMINI_API = 'https://generativelanguage.googleapis.com/v1beta';
 function geminiJson_(parts, schema) {
   var key = prop_('GEMINI_API_KEY');
   if (!key) throw new Error('Gemini の APIキーが未設定です（メニュー「② 鍵を保存」）');
-  var first = prop_('GEMINI_MODEL') || CONFIG.GEMINI_DEFAULT_MODEL;
+  var saved = prop_('GEMINI_MODEL');   // 以前の版が覚えた混雑しやすい最新モデルは使わない
+  var first = (saved && saved !== 'gemini-flash-latest') ? saved : CONFIG.GEMINI_DEFAULT_MODEL;
   var queue = [first, first];          // 混雑（503）なら、同じモデルで1回だけ待ってやり直す
   var listed = false, tried = 0, last = '', start = Date.now();
   var addOthers = function () {         // 混雑・提供終了のときは、ほかの Flash 系モデルに切り替える
@@ -26,7 +27,7 @@ function geminiJson_(parts, schema) {
       headers: { 'x-goog-api-key': key },
       payload: JSON.stringify({
         contents: [{ parts: parts }],
-        generationConfig: { responseMimeType: 'application/json', responseSchema: schema, temperature: 0.1 }
+        generationConfig: genConfig_(m, schema)
       })
     });
     var code = res.getResponseCode(), body = {};
@@ -58,6 +59,13 @@ function geminiJson_(parts, schema) {
     break;   // 鍵の間違いなどは、何度やっても同じ
   }
   throw new Error(String(last).split(key).join('***'));
+}
+
+/** 読み取りだけなので「考える時間」を最小にして速く返す（2.5 系は 0 で止められる）。 */
+function genConfig_(model, schema) {
+  var c = { responseMimeType: 'application/json', responseSchema: schema, temperature: 0.1 };
+  if (/gemini-2\.5-flash/.test(model)) c.thinkingConfig = { thinkingBudget: 0 };
+  return c;
 }
 
 /** このキーで今使える Flash 系モデル（新しい順）。 */
