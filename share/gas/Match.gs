@@ -269,7 +269,10 @@ function needSummary_(n) {
   var lo = Number(n['予算下限(万円)']), hi = Number(n['予算上限(万円)']);
   if (lo || hi) parts.push((lo ? manYen_(lo) : '') + '〜' + (hi ? manYen_(hi) : ''));
   if (n['部屋数以上']) parts.push(n['部屋数以上'] + '部屋以上');
-  if (n['面積以上(㎡)']) parts.push(n['面積以上(㎡)'] + '㎡以上');
+  if (n['面積以上(㎡)']) {
+    var m2 = Number(n['面積以上(㎡)']);
+    parts.push((Math.round(m2 * 10) / 10) + '㎡' + (m2 >= 100 ? '（約' + Math.round(m2 / 3.3058) + '坪）' : '') + '以上');
+  }
   if (n['徒歩以内(分)']) parts.push('徒歩' + n['徒歩以内(分)'] + '分以内');
   if (n['築年以降']) parts.push(n['築年以降'] + '年以降築');
   if (String(n['耐震']) === '新耐震のみ') parts.push('新耐震');

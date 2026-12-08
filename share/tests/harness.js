@@ -348,6 +348,42 @@ out = send(G('U1'), text('ありがとう'));
 assert.strictEqual(out.length, 0, '1回探したら普段どおり');
 send(G('U1'), text('ニーズ終了 N0004'));   // 後のテストに影響しないよう片付け
 
+// ===== 買い情報（ニーズのリスト）をまとめて登録 =====
+out = send(G('U1'), text('ニーズ登録'));
+assert.match(allText(out), /買い情報.*写真かPDFを送ってください/);
+gemini.docs.push({ source: 'テスト不動産 090-0000-0001', needs: [
+  { label: '大美野・土地', kinds: ['土地'], areas: ['大美野', '堺市東区'], urgency: 'なし' },
+  { label: '中百舌鳥・土地60坪', kinds: ['土地'], areas: ['中百舌鳥'], area_min_m2: 198.348, other: '居宅用地', urgency: '至急' },
+  { label: '名古屋・一棟', kinds: ['収益一棟'], areas: ['名古屋市'], budget_max_man: 30000, urgency: '大至急' }] });
+const needsBefore = rows('ニーズ').length;
+out = send(G('U1'), image());
+t = allText(out);
+assert.match(t, /買い情報を登録しました：3件（テスト不動産）/);
+assert.ok(!/090/.test(t) && !rows('ニーズ').some(r => /090/.test(JSON.stringify(r))), '電話番号は保存しない');
+assert.match(t, /【至急】【テスト不動産】中百舌鳥・土地60坪/);
+assert.match(t, /198.3㎡（約60坪）以上/);
+assert.strictEqual(rows('ニーズ').length, needsBefore + 3);
+assert.ok(!driveFiles.some(f => f.name === undefined && false));
+// 2枚目も続けて受け付ける（同じ内容は飛ばす）
+gemini.docs.push({ source: 'テスト不動産', needs: [{ label: '大美野・土地', kinds: ['土地'], areas: ['大美野', '堺市東区'], urgency: 'なし' },
+  { label: '吹田・土地40坪', kinds: ['土地'], areas: ['吹田市'], area_min_m2: 132, budget_max_man: 4500, urgency: '至急' }] });
+out = send(G('U1'), image());
+assert.match(allText(out), /1件[\s\S]*すでにある 1件は飛ばしました/);
+// 終わったら、PDFは物件資料として扱う
+out = send(G('U1'), text('ニーズ登録おわり'));
+assert.match(allText(out), /受付を終わりました/);
+gemini.docs.push({ properties: [] });
+out = send(G('U1'), image());
+assert.ok(!/買い情報/.test(allText(out)));
+// 文章を貼り付けてもOK
+gemini.needs.length = 0;
+gemini.docs.length = 0;
+gemini.needs.push({ source: '', needs: [{ label: '北摂・土地300坪', kinds: ['土地'], areas: ['豊中市', '吹田市'], area_min_m2: 991.74, urgency: 'なし' }] });
+out = send(G('U1'), text('買い情報\n北摂方面 土地 300坪 相場 工場用地'));
+assert.match(allText(out), /買い情報を登録しました：1件/);
+// 片付け
+rows('ニーズ').slice(needsBefore).forEach(r => send(G('U1'), text('ニーズ終了 ' + r['ニーズID'])));
+
 // ===== 使い方（見やすいカード） =====
 out = send(G('U2'), text('使い方'));
 let help = out[0].body.messages[0];
