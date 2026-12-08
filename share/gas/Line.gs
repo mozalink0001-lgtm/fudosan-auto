@@ -32,7 +32,7 @@ function answer_(ev, messages) {
 
 /** 返事の下に出すボタン（押すとその言葉を送ったのと同じ）。 */
 function quickReply_() {
-  return { items: ['検索', 'まとめ', '新着', '使い方'].map(function (w) {
+  return { items: ['検索', 'ニーズ登録', 'まとめ', '新着', '使い方'].map(function (w) {
     return { type: 'action', action: { type: 'message', label: w, text: w } };
   }) };
 }

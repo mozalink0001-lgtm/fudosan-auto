@@ -317,7 +317,7 @@ assert.ok(trs.length >= 2 && trs.every(r => r.action.type === 'uri' && /drive/.t
 assert.ok(!JSON.stringify(flex).includes('docs.google.com/spreadsheets'), 'シートのリンクは出さない');
 assert.match(tbl.header.contents[1].text, /販売中 \d+件/);
 const last = out[0].body.messages[out[0].body.messages.length - 1];
-assert.deepStrictEqual(last.quickReply.items.map(i => i.action.text), ['検索', 'まとめ', '新着', '使い方']);
+assert.deepStrictEqual(last.quickReply.items.map(i => i.action.text), ['検索', 'ニーズ登録', 'まとめ', '新着', '使い方']);
 out = send(G('U2'), text('一覧'));
 assert.ok(out[0].body.messages.some(m => m.type === 'flex' && /物件まとめ/.test(m.altText)), '一覧でもまとめ');
 out = send(G('U2'), text('まとめ 土地'));
