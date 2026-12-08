@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 640" width="640" height="640">
+  <rect width="640" height="640" fill="#f5faf7"/>
+  <g fill="none" stroke="#2e7d5b" stroke-width="30" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M128,300 L320,140 L512,300"/>
+    <path d="M178,262 L178,492 L462,492 L462,262"/>
+  </g>
+  <g>
+    <path d="M248,300 h108 l36,36 v134 a8,8 0 0 1 -8,8 h-136 a8,8 0 0 1 -8,-8 v-162 a8,8 0 0 1 8,-8 z" fill="#ffffff" stroke="#2e7d5b" stroke-width="16" stroke-linejoin="round"/>
+    <path d="M356,300 v36 h36" fill="none" stroke="#2e7d5b" stroke-width="16" stroke-linejoin="round"/>
+    <rect x="264" y="378" width="112" height="34" rx="6" fill="#e0533d"/>
+    <text x="320" y="404" text-anchor="middle" font-family="DejaVu Sans, Arial" font-weight="bold" font-size="26" fill="#ffffff">PDF</text>
+    <line x1="268" y1="436" x2="372" y2="436" stroke="#9cc5b1" stroke-width="10" stroke-linecap="round"/>
+    <line x1="268" y1="456" x2="340" y2="456" stroke="#9cc5b1" stroke-width="10" stroke-linecap="round"/>
+  </g>
+</svg>
