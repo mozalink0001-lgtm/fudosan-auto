@@ -401,6 +401,16 @@ assert.strictEqual(new Set(ids).size, ids.length, '物件IDの重なりがない
 assert.ok(rows('ログ').some(r => /物件IDの重なりを直しました: S0002（重なりテスト）→ S\d{4}/.test(r['内容'])));
 run('rows_("物件").filter(function (p) { return /重なり/.test(p["物件名"]); }).forEach(function (p) { update_("物件", p._row, {"状態": "終了"}); })');
 
+// ===== トーク画面のスクショは、物件が写っていても登録しない =====
+const propsBefore = rows('物件').length;
+gemini.docs.push({ doc_type: 'チャット・SNSの画面', properties: [{ kind: '収益一棟', name: '三ノ宮収益ビル', price_man: 36500 }] });
+out = send(G('U2'), image());
+assert.strictEqual(out.length, 0, 'スクショには返事しない');
+assert.strictEqual(rows('物件').length, propsBefore, 'スクショは登録しない');
+gemini.docs.push({ doc_type: 'チャット・SNSの画面', properties: [] });
+out = send(G('U2'), pdf('screen.pdf'));
+assert.match(allText(out), /読み取れませんでした/);
+
 // ===== ニーズに期限はない（古いニーズにも知らせる） =====
 run('append_("ニーズ", {"ニーズID": "N0900", "状態": "有効", "担当者": "田中", "種別": "土地", "エリア": "古市", "登録日": new Date(Date.now() - 400 * 86400000)})');
 assert.ok(run('needsFor_({"物件ID": "S0900", "状態": "販売中", "種別": "土地", "所在地": "大阪府羽曳野市古市"})').some(h => h.n['ニーズID'] === 'N0900'), '400日前のニーズにも知らせる');
