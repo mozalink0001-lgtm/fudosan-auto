@@ -356,7 +356,7 @@ send(G('U1'), text('ニーズ終了 N0004'));   // 後のテストに影響し�
 
 // ===== 買い情報（ニーズのリスト）をまとめて登録 =====
 out = send(G('U1'), text('ニーズ登録'));
-assert.match(allText(out), /買い情報.*写真かPDFを送ってください/);
+assert.match(allText(out), /買い情報（買いたい人の条件）を送ってください/);
 gemini.docs.push({ source: 'テスト不動産 090-0000-0001', needs: [
   { label: '大美野・土地', kinds: ['土地'], areas: ['大美野', '堺市東区'], urgency: 'なし' },
   { label: '中百舌鳥・土地60坪', kinds: ['土地'], areas: ['中百舌鳥'], area_min_m2: 198.348, other: '居宅用地', urgency: '至急' },
@@ -437,6 +437,28 @@ send(G('U1'), text('ニーズ終了 N0950'));
 run('append_("ニーズ", {"ニーズID": "N0900", "状態": "有効", "担当者": "田中", "種別": "土地", "エリア": "古市", "登録日": new Date(Date.now() - 400 * 86400000)})');
 assert.ok(run('needsFor_({"物件ID": "S0900", "状態": "販売中", "種別": "土地", "所在地": "大阪府羽曳野市古市"})').some(h => h.n['ニーズID'] === 'N0900'), '400日前のニーズにも知らせる');
 send(G('U1'), text('ニーズ終了 N0900'));
+
+// ===== 「ニーズ登録」のあとに文章で送った買い情報も登録する =====
+out = send(G('U4'), text('ニーズ登録'));
+assert.match(allText(out), /文章：そのまま貼り付けてOK/);
+gemini.needs.push({ source: 'テストコーポ', needs: [{ label: '大阪府下・底地収益6億', kinds: ['収益一棟'], areas: ['大阪府'], budget_max_man: 60000, yield_min_pct: 4, urgency: 'なし' }] });
+const nb = rows('ニーズ').length;
+out = send(G('U4'), text('大阪府下\n予算6億ほど\n底地収益、商業、ビル、マンション（サブリース付のみ）\n利回り4%以上'));
+assert.match(allText(out), /買い情報を登録しました：1件/);
+assert.strictEqual(rows('ニーズ').length, nb + 1);
+assert.strictEqual(rows('ニーズ').slice(-1)[0]['担当者ID'], 'U4', '送った人がニーズの担当者');
+out = send(G('U4'), text('よろしく'));
+assert.strictEqual(out.length, 0, '短い返事には反応しない');
+gemini.needs.push({ source: '', needs: [] });
+out = send(G('U4'), text('今日はいい天気ですね、また連絡します'));
+assert.strictEqual(out.length, 0, '買い情報でない会話には反応しない');
+out = send(G('U2'), text('ほかの人の長めのメッセージです、関係ありません'));
+assert.strictEqual(out.length, 0, 'ほかの人の会話は読まない');
+out = send(G('U4'), text('ニーズ終わり'));
+assert.match(allText(out), /受付を終わりました/);
+out = send(G('U4'), text('大阪市内 ワンルームレジ 1〜3億'));
+assert.strictEqual(out.length, 0, '終わったあとは普段どおり反応しない');
+rows('ニーズ').slice(nb).forEach(r => send(G('U4'), text('ニーズ終了 ' + r['ニーズID'])));
 
 // ===== 使い方（見やすいカード） =====
 out = send(G('U2'), text('使い方'));

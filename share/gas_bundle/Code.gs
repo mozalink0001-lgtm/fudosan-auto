@@ -362,6 +362,7 @@ var NEED_LIST_SCHEMA = {
 var NEED_LIST_PROMPT = [
   'これは不動産業者が出した「買い情報」（物件を買いたい人の希望条件のリスト）です。今年は{YEAR}年です。',
   '・表の1行を1件として、すべての行を needs に出してください。行を飛ばさないでください。',
+  '・文章（LINEのメッセージなど）の場合は、買いたい人1組の条件のまとまりを1件にしてください。挨拶や署名は無視してください。',
   '・種別は次のように直してください：土地・〇〇用地 → 土地／収益ビル・収益案件・一棟マンション → 収益一棟／',
   '　自社ビル・事務所・事務所ビル → 店舗・事務所／商業ビル → 収益一棟と店舗・事務所／事務所兼住宅 → 店舗・事務所と戸建／',
   '　倉庫・工場 → その他／店舗 → 店舗・事務所',
@@ -832,13 +833,14 @@ function handleLineEvent_(ev) {
   var res = command_(ev, text);
   if (res) return answer_(ev, res);
 
-  var nl = text.match(/^(?:ニーズ登録|買い情報|買付情報|ニーズまとめて登録)(おわり|終わり|終了)?[\s:：、]*([\s\S]*)$/);
+  var nl = text.match(/^(?:ニーズ登録|ニーズ|買い情報|買付情報|ニーズまとめて登録)(おわり|終わり|終了|おしまい)?[\s:：、]*([\s\S]*)$/);
+  if (nl && !nl[1] && !/^(?:ニーズ登録|買い情報|買付情報|ニーズまとめて登録)/.test(text)) nl = null;   // 「ニーズ」だけ・「ニーズ一覧」などは別の命令
   if (nl && src.userId) {
     var cache = CacheService.getScriptCache();
     if (nl[1]) { cache.remove(listKey_(src)); return answer_(ev, txt_('買い情報の受付を終わりました。これからのPDF・写真は、物件資料として登録します。')); }
     if (nl[2].trim().length >= 10) return answer_(ev, registerNeedList_(ev, nl[2]));
     cache.put(listKey_(src), '1', 600);
-    return answer_(ev, txt_('📝 買い情報（買いたい人の条件のリスト）の写真かPDFを送ってください。\n何枚続けて送ってもOKです。表の1行ずつをニーズとして登録します。\n\n※この10分間、あなたが送るPDF・写真は物件資料ではなく買い情報として読みます。\n先に終わるときは「ニーズ登録おわり」'));
+    return answer_(ev, txt_('📝 買い情報（買いたい人の条件）を送ってください。\n・文章：そのまま貼り付けてOK（1通に何件書いてあってもOK）\n・写真・PDF：表の1行ずつをニーズとして登録します\n何通続けて送ってもOKです。\n\n※この10分間、あなたが送る文章・PDF・写真は買い情報として読みます。\n終わるときは「ニーズ登録おわり」'));
   }
   var s = text.match(/^(?:検索|探して|さがして|条件)[\s:：、]*([\s\S]*)$/);
   if (s && s[1].trim().length < 2 && src.userId) {
@@ -847,6 +849,18 @@ function handleLineEvent_(ev) {
     return answer_(ev, txt_('🔎 探したい条件を、このあと送ってください（10分以内）。\nお客さんのLINEを貼り付けてもOKです。\n例：名古屋市東区 一棟 1億5000万以内 新耐震'));
   }
   if (s) { CacheService.getScriptCache().remove(waitKey_(src)); return answer_(ev, search_(ev, s[1])); }
+  // 「ニーズ登録」のあとに文章で送られた買い情報
+  if (src.userId && CacheService.getScriptCache().get(listKey_(src))) {
+    if (/^(おわり|終わり|終了|以上)$/.test(text)) {
+      CacheService.getScriptCache().remove(listKey_(src));
+      return answer_(ev, txt_('買い情報の受付を終わりました。'));
+    }
+    if (text.length < 10) return;   // 「ありがとう」などの短い返事には反応しない
+    CacheService.getScriptCache().put(listKey_(src), '1', 600);
+    var r = registerNeedList_(ev, text);
+    if (r) return answer_(ev, r);
+    return;
+  }
   if (src.userId && CacheService.getScriptCache().get(waitKey_(src))) {
     CacheService.getScriptCache().remove(waitKey_(src));
     return answer_(ev, search_(ev, text));
@@ -870,6 +884,7 @@ function registerNeedList_(ev, text) {
     if (ev.message.type === 'file') blob.setContentType('application/pdf');
   }
   var list = readNeedList_(blob, text);
+  if (!list.needs.length && text && ev.message.type === 'text' && !/^(?:ニーズ登録|買い情報|買付情報)/.test(String(ev.message.text || '').trim())) return null;   // 買い情報ではない普通の会話
   if (!list.needs.length) return txt_('買い情報を読み取れませんでした。表がはっきり写るように撮って、もう一度送ってください。');
 
   var who = nameOf_(ev.source);
