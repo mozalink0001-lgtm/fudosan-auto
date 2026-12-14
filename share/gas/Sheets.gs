@@ -7,6 +7,12 @@ function book_() {
 
 function sheet_(name) {
   var sh = book_().getSheetByName(name);
+  if (!sh && name === CONFIG.SHEETS.DEALS) {
+    // あとから足したシートは、初期設定をやり直さなくても自動で作る
+    sh = book_().insertSheet(name);
+    sh.getRange(1, 1, 1, CONFIG.HEADERS[name].length).setValues([CONFIG.HEADERS[name]]).setFontWeight('bold').setBackground('#e3efea');
+    sh.setFrozenRows(1);
+  }
   if (!sh) throw new Error('シート「' + name + '」がありません。メニューの初期設定を実行してください。');
   return sh;
 }

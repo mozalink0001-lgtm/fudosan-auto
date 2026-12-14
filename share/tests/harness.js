@@ -323,7 +323,7 @@ assert.ok(trs.length >= 2 && trs.every(r => r.action.type === 'uri' && /drive/.t
 assert.ok(!JSON.stringify(flex).includes('docs.google.com/spreadsheets'), 'シートのリンクは出さない');
 assert.match(tbl.header.contents[1].text, /販売中 \d+件/);
 const last = out[0].body.messages[out[0].body.messages.length - 1];
-assert.deepStrictEqual(last.quickReply.items.map(i => i.action.text), ['検索', 'ニーズ登録', 'まとめ', 'ヒット確認', '新着', '使い方']);
+assert.deepStrictEqual(last.quickReply.items.map(i => i.action.text), ['検索', 'ニーズ登録', 'まとめ', '自分のヒット', 'ヒット確認', '新着', '使い方']);
 out = send(G('U2'), text('一覧'));
 assert.ok(out[0].body.messages.some(m => m.type === 'flex' && /物件まとめ/.test(m.altText)), '一覧でもまとめ');
 out = send(G('U2'), text('まとめ 土地'));
@@ -432,6 +432,56 @@ const someS = rows('物件').find(r => !['成約', '終了'].includes(r['状態'
 out = send(G('U1'), text('ヒット確認 ' + someS));
 assert.match(allText(out), new RegExp(someS + ' に合うニーズ：\\d+件'));
 send(G('U1'), text('ニーズ終了 N0950'));
+
+// ===== ヒットカードの宛名・［対応する］［見送り］・自分のヒット =====
+run('append_("ニーズ", {"ニーズID": "N0960", "状態": "有効", "担当者": "佐藤", "担当者ID": "U2", "呼び名": "【至急】和泉・土地", "種別": "土地", "エリア": "和泉市", "登録日": new Date()})');
+gemini.docs.push({ properties: [{ kind: '土地', name: '和泉テスト用地', price_man: 3000, address: '大阪府和泉市府中町' }] });
+out = send(G('U1'), pdf('izumi.pdf'));
+const izumi = rows('物件').find(r => r['物件名'] === '和泉テスト用地')['物件ID'];
+let hb = cards(out).find(b => /合うニーズ/.test(JSON.stringify(b.header)));
+assert.match(JSON.stringify(hb.header), /📣 佐藤さんへ/, 'カードの上に宛名');
+const pbs = JSON.stringify(hb.body).match(/"data":"hit=[^"]+"/g) || [];
+assert.ok(pbs.includes('"data":"hit=take&s=' + izumi + '&n=N0960"') && pbs.includes('"data":"hit=skip&s=' + izumi + '&n=N0960"'), 'ニーズごとに対応ボタン');
+assert.match(allText(out), /［対応する］を押してください/);
+// 自分のヒット（担当の佐藤さん）
+out = send(G('U2'), text('自分のヒット'));
+t = allText(out);
+assert.match(t, /佐藤さんのヒット（まだ対応していないもの）/);
+assert.match(t, new RegExp('N0960 和泉・土地 → ' + izumi));
+assert.match(JSON.stringify(cards(out)), /hit=take/);
+assert.ok(!/N0960/.test(allText(send(G('U4'), text('自分のヒット')))), 'ほかの人の自分のヒットには出ない');
+// ［対応する］を押す
+const postback = (uid, data) => ({ type: 'postback', postback: { data } });
+out = send(G('U2'), postback('U2', 'hit=take&s=' + izumi + '&n=N0960'));
+t = allText(out);
+assert.match(t, /✅ 佐藤さんが対応中です/);
+assert.ok(!/ニーズの担当/.test(t), '本人が押したときは担当の名前を重ねて出さない');
+let deal = rows('対応記録');
+assert.strictEqual(deal.length, 1);
+assert.deepStrictEqual([deal[0]['物件ID'], deal[0]['ニーズID'], deal[0]['状態'], deal[0]['対応者']], [izumi, 'N0960', '対応中', '佐藤']);
+out = send(G('U2'), text('自分のヒット'));
+t = allText(out);
+assert.match(t, /未対応のものはありません/);
+assert.match(t, /対応中 1件・見送り 0件/);
+out = send(G('U1'), text('ヒット確認 N0960'));
+assert.match(JSON.stringify(cards(out)), /✅ 対応中：佐藤さん/);
+// 別の人が［見送り］→ 上書きして、前の状態も知らせる
+out = send(G('U1'), postback('U1', 'hit=skip&s=' + izumi + '&n=N0960'));
+t = allText(out);
+assert.match(t, /➖ 田中さんが見送りにしました/);
+assert.match(t, /ニーズの担当：佐藤さん/);
+assert.match(t, /前は「対応中」：佐藤さん/);
+assert.strictEqual(rows('対応記録').length, 1, '同じ組み合わせは1行にまとめる');
+// 次に同じ物件のカードを出すと、ボタンの代わりに状況が出る
+out = send(G('U1'), text('ヒット確認 ' + izumi));
+assert.match(JSON.stringify(cards(out)), /➖ 見送り：田中さん/);
+assert.ok(!/hit=take&s=[^&]+&n=N0960/.test(JSON.stringify(cards(out))));
+// おかしなボタンの中身には反応しない
+assert.strictEqual(send(G('U1'), postback('U1', 'foo=bar')).length, 0);
+out = send(G('U1'), postback('U1', 'hit=take&s=S9999&n=N0960'));
+assert.match(allText(out), /見つかりませんでした/);
+send(G('U1'), text('ニーズ終了 N0960'));
+send(G('U1'), text('終了 ' + izumi));
 
 // ===== ニーズに期限はない（古いニーズにも知らせる） =====
 run('append_("ニーズ", {"ニーズID": "N0900", "状態": "有効", "担当者": "田中", "種別": "土地", "エリア": "古市", "登録日": new Date(Date.now() - 400 * 86400000)})');
@@ -573,4 +623,11 @@ gemini.needs.push({ ok: 6 });
 run('geminiJson_([{text: "x"}], {})');
 assert.deepStrictEqual(gemini.used, ['gemini-3-flash']);
 
+{ // 担当者が多いヒットカードが5枚出ても、LINEの上限（50KB）に収める
+  const n = i => ({ 'ニーズID': 'N09' + i, '担当者': '担当者名前' + i, '呼び名': '【大至急】【シン・コーポレーション合同会社】大阪市内・収益ビル100坪', '種別': '収益一棟、店舗・事務所', 'エリア': '大阪府、尼崎市、西宮市、芦屋市、伊丹市', '予算上限(万円)': 350000, '面積以上(㎡)': 330, 'その他の希望': 'あ'.repeat(80), '登録日': new Date() });
+  ctx.__items = [0, 1, 2, 3, 4].map(k => ({ p: rows('物件')[k], hits: [0, 1, 2, 3, 4, 5].map(i => ({ n: n(i), j: { soft: ['予算が少し上'] } })) }));
+  const card = run('({ type: "flex", altText: "x", contents: { type: "carousel", contents: fitBubbles_(__items.map(function (it) { return hitBubble_(it.p, it.hits); })) } })');
+  assert.ok(Buffer.byteLength(JSON.stringify(card)) < 50000, 'カルーセルは50KB未満: ' + Buffer.byteLength(JSON.stringify(card)));
+  assert.ok(card.contents.contents.length >= 2);
+}
 console.log('OK: 物件共有のテストがすべて通りました');

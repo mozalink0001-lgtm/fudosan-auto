@@ -32,7 +32,7 @@ function answer_(ev, messages) {
 
 /** 返事の下に出すボタン（押すとその言葉を送ったのと同じ）。 */
 function quickReply_() {
-  return { items: ['検索', 'ニーズ登録', 'まとめ', 'ヒット確認', '新着', '使い方'].map(function (w) {
+  return { items: ['検索', 'ニーズ登録', 'まとめ', '自分のヒット', 'ヒット確認', '新着', '使い方'].map(function (w) {
     return { type: 'action', action: { type: 'message', label: w, text: w } };
   }) };
 }
@@ -61,6 +61,7 @@ function talkId_(src) {
 
 function handleLine_(body) {
   (body.events || []).forEach(function (ev) {
+    HIT_STATES_ = null;
     try {
       if (seen_(ev)) return;
       handleLineEvent_(ev);
@@ -95,6 +96,11 @@ function handleLineEvent_(ev) {
     return answer_(ev, txt_('招待ありがとうございます。\nこのグループで物件共有を使うには、管理者から聞いた「登録 ○○○○」をこのグループに送ってください。'));
   }
   if (ev.type === 'memberJoined') return memberJoined_(ev);
+  if (ev.type === 'postback') {   // カードの［対応する］［見送り］
+    if (!allowed_(src)) return;
+    var pb = hitAction_(ev);
+    return pb ? answer_(ev, pb) : undefined;
+  }
   if (ev.type !== 'message') return;
   var msg = ev.message || {};
   var text = msg.type === 'text' ? normalize_(msg.text) : '';
@@ -421,7 +427,7 @@ function hitMessages_(items, src) {
     });
   });
   var card = { type: 'flex', altText: '💡 新しい物件に合うニーズがあります',
-    contents: { type: 'carousel', contents: items.slice(0, 10).map(function (it) { return hitBubble_(it.p, it.hits); }) } };
+    contents: { type: 'carousel', contents: fitBubbles_(items.slice(0, 10).map(function (it) { return hitBubble_(it.p, it.hits); })) } };
 
   if ((prop_('HIT_NOTIFY') || 'グループ') === '担当者だけ') {
     // 担当者それぞれの1対1トークに送る（プッシュなので通数を使う。公式LINEを友だち追加している人のみ届く）
@@ -430,7 +436,7 @@ function hitMessages_(items, src) {
       var mine = items.map(function (it) {
         return { p: it.p, hits: it.hits.filter(function (h) { return String(h.n['担当者ID']) === u; }) };
       }).filter(function (it) { return it.hits.length; });
-      var c = { type: 'flex', altText: card.altText, contents: { type: 'carousel', contents: mine.map(function (it) { return hitBubble_(it.p, it.hits); }) } };
+      var c = { type: 'flex', altText: card.altText, contents: { type: 'carousel', contents: fitBubbles_(mine.map(function (it) { return hitBubble_(it.p, it.hits); })) } };
       var r = linePost_('message/push', { to: u, messages: [txt_('💡 新しい物件が、あなたのニーズに合いそうです'), c] });
       if (r.getResponseCode() === 200) sent++;
       else log_('担当者へのお知らせ失敗（友だち未追加の可能性）: ' + r.getResponseCode());
@@ -440,8 +446,25 @@ function hitMessages_(items, src) {
   var text = '💡 新しい物件に合うニーズがあります\n' + items.map(function (it) {
     return '・' + it.p['物件ID'] + ' ' + (it.p['物件名'] || it.p['種別']) + ' → ' + it.hits.length + '件（' +
       it.hits.slice(0, 5).map(function (h) { return h.n['ニーズID']; }).join('、') + (it.hits.length > 5 ? '…' : '') + '）';
-  }).join('\n') + '\n↓ 物件とニーズの中身はカードで見られます';
+  }).join('\n') + '\n↓ 中身はカードで見られます。動くときはカードの［対応する］を押してください';
   return [src.type !== 'user' ? mentionTxt_(text, users.slice(0, 10)) : txt_(text), card];
+}
+
+/** LINEに送るときの大きさ（バイト数。日本語は1文字3バイト）。 */
+function jsonBytes_(o) {
+  return unescape(encodeURIComponent(JSON.stringify(o))).length;
+}
+
+/** カルーセルの大きさの上限（50KB）に収まる分だけ残す。 */
+function fitBubbles_(bubbles) {
+  var out = [], size = 0;
+  bubbles.forEach(function (b) {
+    var len = jsonBytes_(b);
+    if (out.length && size + len > 45000) return;
+    size += len;
+    out.push(b);
+  });
+  return out;
 }
 
 /** 呼び名の【至急】【会社名】を分ける。 */
@@ -495,19 +518,26 @@ function hitBubble_(p, hits) {
     });
     if (h.j.soft.length) c.push(t('△ ' + h.j.soft.join('／'), { size: 'xs', color: RED }));
     c.push(t('担当：' + (n['担当者'] || '?') + 'さん・' + fmt_(asDate_(n['登録日']), 'M/d') + '登録', { size: 'xxs', color: '#999999' }));
+    var st = hitState_(p['物件ID'], n['ニーズID']);
+    c.push(st ? hitStateText_(st) : hitButtons_(p['物件ID'], n['ニーズID']));
     if (i) needBoxes.push({ type: 'separator', margin: 'md' });
     needBoxes.push({ type: 'box', layout: 'vertical', spacing: 'xs', margin: 'md', contents: c });
   });
   if (hits.length > 5) needBoxes.push(t('ほか' + (hits.length - 5) + '件（「ニーズ一覧」で見られます）', { size: 'xs', color: '#888888', margin: 'md' }));
 
+  // 宛名：このカードのニーズの担当者（グループを開いた人が、自分宛てだとすぐわかるように）
+  var who = [];
+  hits.slice(0, 5).forEach(function (h) { var w = String(h.n['担当者'] || ''); if (w && who.indexOf(w) < 0) who.push(w); });
+  var to = who.length ? who.slice(0, 3).join('さん・') + 'さん' + (who.length > 3 ? 'ほか' : '') + 'へ' : '';
   var buttons = [];
   if (/^https:\/\//.test(String(p['PDF'] || ''))) buttons.push({ type: 'button', style: 'primary', height: 'sm', color: GREEN,
     action: { type: 'uri', label: '資料（PDF）を開く', uri: String(p['PDF']) } });
   buttons.push({ type: 'button', style: 'secondary', height: 'sm', action: { type: 'message', label: '詳しい情報', text: '物件 ' + p['物件ID'] } });
   return {
     type: 'bubble', size: 'mega',
-    header: { type: 'box', layout: 'vertical', backgroundColor: GREEN, paddingAll: '12px', contents: [
-      t('💡 合うニーズ ' + hits.length + '件', { color: '#ffffff', weight: 'bold', size: 'md' })] },
+    header: { type: 'box', layout: 'vertical', backgroundColor: GREEN, paddingAll: '12px', spacing: 'xs', contents: (to ? [
+      t('📣 ' + to, { color: '#ffffff', weight: 'bold', size: 'lg' })] : []).concat([
+      t('💡 合うニーズ ' + hits.length + '件', { color: to ? '#e0efe8' : '#ffffff', weight: 'bold', size: to ? 'sm' : 'md' })]) },
     body: { type: 'box', layout: 'vertical', spacing: 'sm', contents: [propBox, t('この物件に合いそうなニーズ', { size: 'xs', color: GREEN, weight: 'bold', margin: 'lg' })].concat(needBoxes) },
     footer: { type: 'box', layout: 'vertical', spacing: 'sm', contents: buttons }
   };
@@ -623,7 +653,8 @@ function helpCard_() {
     section('🔎', '物件を探す', '「検索」のあとに条件を書いて送ります。お客さんのLINEを貼り付けてもOK（名前は消してから）。',
       ['検索 名古屋市東区 一棟 1.5億以内 新耐震', '下の［検索］ボタン → 条件だけ送ってもOK']),
     { type: 'separator', margin: 'lg' },
-    section('💡', '合う物件のお知らせ', '探した条件は「ニーズ」として保存されます。あとで合う物件が登録されると、@で知らせます。'),
+    section('💡', '合う物件のお知らせ', '合う物件が登録されると、ニーズの担当者に@で知らせます。動くときはカードの［対応する］、紹介しないときは［見送り］を押すと、だれが動いているかグループに見えます。',
+      ['自分のヒット … 自分の担当で、まだ対応していないものだけ']),
     { type: 'separator', margin: 'lg' },
     section('📊', '一覧を見る', '物件の一覧表を出します。行をタップすると資料が開きます。',
       ['まとめ … 全部', 'まとめ 一棟 … 種類でしぼる', '新着 … 最近登録された物件']),
@@ -667,6 +698,7 @@ function command_(ev, t) {
   if (/^(ヘルプ|help|使い方)$/i.test(t)) return helpCard_();
   if (/^(新着|最新)$/.test(t)) return latest_();
   if ((m = t.match(/^(?:まとめ|一覧|物件一覧)\s*(\S*)$/))) return summary_(m[1]);
+  if (/^(?:自分のヒット|じぶんのヒット|マイヒット|私のヒット)$/.test(t)) return myHits_(ev.source || {});
   if ((m = t.match(/^(?:ヒット確認|ヒットチェック|マッチ確認|再チェック)\s*([SN]\d{1,6})?$/i))) return recheck_(m[1] ? m[1].toUpperCase() : '');
   if ((m = t.match(/^(?:物件\s*)?(S\d{1,6})$/i))) return txt_(detail_(m[1].toUpperCase()));
   if ((m = t.match(/^(販売中|商談中|成約|終了)\s*(S\d{1,6})$/i))) return txt_(setStatus_(m[2].toUpperCase(), m[1]));
@@ -796,7 +828,7 @@ function summary_(word) {
   for (var i = 0; i < all.length && bubbles.length < 10; i += PER) {
     var page = all.slice(i, i + PER);
     var b = tableBubble_(title, sub, page, bubbles.length + 1, Math.ceil(all.length / PER));
-    var len = JSON.stringify(b).length * 1.2;   // 日本語はバイト数が増えるので多めに見積もる
+    var len = jsonBytes_(b);
     if (size + len > 45000) break;              // LINE のカードの大きさの上限（50KB）に収める
     size += len;
     bubbles.push(b);
@@ -882,7 +914,7 @@ function recheck_(id) {
   var bubbles = [], size = 0;
   for (var i = 0; i < groups.length && bubbles.length < 10; i++) {
     var b = needHitBubble_(groups[i].n, groups[i].hits);
-    var len = JSON.stringify(b).length * 1.2;
+    var len = jsonBytes_(b);
     if (size + len > 45000) break;
     size += len;
     bubbles.push(b);
@@ -899,7 +931,7 @@ function recheck_(id) {
 }
 
 /** ニーズ1件と、それに合う物件の一覧のカード。物件の行をタップすると資料が開く。 */
-function needHitBubble_(n, hits) {
+function needHitBubble_(n, hits, withButtons) {
   var GREEN = '#2e7d5b', RED = '#c0392b';
   var t = function (text, o) { return Object.assign({ type: 'text', text: String(text || '－'), size: 'sm', wrap: true, color: '#333333' }, o || {}); };
   var lb = splitLabel_(n['呼び名']);
@@ -919,6 +951,9 @@ function needHitBubble_(n, hits) {
     var c = [{ type: 'box', layout: 'horizontal', spacing: 'sm', contents: first }];
     lines.slice(1).forEach(function (l) { c.push(t(l, { size: 'xs', color: '#555555' })); });
     if (h.j.soft.length) c.push(t('△ ' + h.j.soft.join('／'), { size: 'xs', color: RED }));
+    var st = hitState_(p['物件ID'], n['ニーズID']);
+    if (st) c.push(hitStateText_(st));
+    else if (withButtons) c.push(hitButtons_(p['物件ID'], n['ニーズID']));
     return { type: 'box', layout: 'vertical', spacing: 'xs', margin: 'md', paddingAll: '10px', cornerRadius: '8px',
       backgroundColor: h.isNew ? '#fff8e6' : '#f1f5f3', contents: c,
       action: /^https:\/\//.test(url) ? { type: 'uri', label: '資料', uri: url } : { type: 'message', label: '詳しく', text: '物件 ' + p['物件ID'] } };
@@ -931,4 +966,103 @@ function needHitBubble_(n, hits) {
       t('合う物件 ' + hits.length + '件', { size: 'xs', color: GREEN, weight: 'bold', margin: 'lg' })]).concat(rows).concat([
       t('物件をタップすると資料（PDF）が開きます', { size: 'xxs', color: '#999999', margin: 'md', align: 'center' })]) }
   };
+}
+
+// ---------------- 対応記録（ヒットへの［対応する］［見送り］）と「自分のヒット」 ----------------
+
+var HIT_STATES_ = null;
+
+/** 物件×ニーズの対応状況（シート「対応記録」）。1回の処理の中では読み直さない。 */
+function hitState_(s, n) {
+  if (!HIT_STATES_) {
+    HIT_STATES_ = {};
+    rows_(CONFIG.SHEETS.DEALS).forEach(function (r) { HIT_STATES_[r['物件ID'] + '|' + r['ニーズID']] = r; });
+  }
+  return HIT_STATES_[s + '|' + n] || null;
+}
+
+function hitButtons_(s, n) {
+  var b = function (label, act, said, primary) {
+    return { type: 'button', style: primary ? 'primary' : 'secondary', height: 'sm', flex: 1, color: primary ? '#2e7d5b' : undefined,
+      action: { type: 'postback', label: label, data: 'hit=' + act + '&s=' + s + '&n=' + n, displayText: s + '×' + n + ' ' + said } };
+  };
+  return { type: 'box', layout: 'horizontal', spacing: 'sm', margin: 'sm', contents: [b('対応する', 'take', '対応します', true), b('見送り', 'skip', '見送ります')] };
+}
+
+function hitStateText_(st) {
+  var doing = String(st['状態']) === '対応中';
+  return { type: 'text', size: 'xs', weight: 'bold', wrap: true, margin: 'sm', color: doing ? '#2e7d5b' : '#888888',
+    text: (doing ? '✅ 対応中：' : '➖ 見送り：') + (st['対応者'] || '?') + 'さん（' + fmt_(asDate_(st['日時']), 'M/d') + '）' };
+}
+
+/** カードのボタンが押されたとき。押した人の名前で記録して、グループに知らせる（返信なので無料）。 */
+function hitAction_(ev) {
+  var q = {};
+  String((ev.postback && ev.postback.data) || '').split('&').forEach(function (kv) { var a = kv.split('='); q[a[0]] = a[1]; });
+  var state = { take: '対応中', skip: '見送り' }[q.hit];
+  if (!state) return null;
+  var p = findRow_(CONFIG.SHEETS.PROPS, '物件ID', q.s), n = findRow_(CONFIG.SHEETS.NEEDS, 'ニーズID', q.n);
+  if (!p || !n) return txt_('この物件かニーズが見つかりませんでした（番号が変わったか、消された可能性があります）。');
+  var who = nameOf_(ev.source) || '?';
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  var before = null;
+  try {
+    var rec = { '物件ID': q.s, 'ニーズID': q.n, '状態': state, '対応者': who, '対応者ID': ev.source.userId || '', '日時': now_() };
+    before = rows_(CONFIG.SHEETS.DEALS).filter(function (r) { return r['物件ID'] === q.s && r['ニーズID'] === q.n; })[0] || null;
+    if (before) update_(CONFIG.SHEETS.DEALS, before._row, rec);
+    else append_(CONFIG.SHEETS.DEALS, rec);
+  } finally {
+    SpreadsheetApp.flush();
+    lock.releaseLock();
+  }
+  HIT_STATES_ = null;
+  var line = p['物件ID'] + ' ' + (p['物件名'] || p['種別']) + '\n× ' + n['ニーズID'] + ' ' + splitLabel_(n['呼び名']).title;
+  var other = String(n['担当者ID'] || '') !== String(ev.source.userId || '') && n['担当者'] ? '\n（ニーズの担当：' + n['担当者'] + 'さん）' : '';
+  var was = before && String(before['状態']) !== state ? '\n（前は「' + before['状態'] + '」' + (before['対応者'] ? '：' + before['対応者'] + 'さん' : '') + '）' : '';
+  if (state === '対応中') return txt_('✅ ' + who + 'さんが対応中です\n' + line + other + was);
+  return txt_('➖ ' + who + 'さんが見送りにしました\n' + line + other + was + '\n「自分のヒット」には出なくなります。');
+}
+
+/** 自分が担当のニーズに合う物件のうち、まだ［対応する］［見送り］を押していないものだけ。 */
+function myHits_(src) {
+  if (!src.userId) return null;
+  var needs = rows_(CONFIG.SHEETS.NEEDS).filter(function (n) { return String(n['状態']) === '有効' && String(n['担当者ID']) === src.userId; });
+  var who = nameOf_(src) || 'あなた';
+  var head = '📋 ' + who + 'さんのヒット（まだ対応していないもの）\n';
+  if (!needs.length) return txt_(head + 'あなたが担当のニーズはまだありません。［ニーズ登録］から登録できます。');
+  var props = rows_(CONFIG.SHEETS.PROPS).filter(function (p) { return ['成約', '終了'].indexOf(String(p['状態'])) < 0; });
+  var groups = [], todo = 0, doing = 0, skipped = 0;
+  needs.forEach(function (n) {
+    var done = list_(n['ヒット物件']), hs = [];
+    props.forEach(function (p) {
+      var j = judge_(p, n);
+      if (!j) return;
+      var st = hitState_(p['物件ID'], n['ニーズID']);
+      if (st) { if (String(st['状態']) === '対応中') doing++; else skipped++; return; }
+      hs.push({ p: p, j: j, isNew: done.indexOf(String(p['物件ID'])) < 0 });
+    });
+    if (!hs.length) return;
+    hs.sort(function (a, b) { return a.j.soft.length - b.j.soft.length; });
+    todo += hs.length;
+    groups.push({ n: n, hits: hs });
+  });
+  var tally = (doing || skipped) ? '（対応中 ' + doing + '件・見送り ' + skipped + '件）' : '';
+  if (!groups.length) return txt_(head + '未対応のものはありません ✨' + (tally ? '\n' + tally : ''));
+  groups.sort(function (a, b) { return (/至急/.test(b.n['呼び名']) - /至急/.test(a.n['呼び名'])) || b.hits.length - a.hits.length; });
+  var bubbles = [], size = 0;
+  for (var i = 0; i < groups.length && bubbles.length < 10; i++) {
+    var b = needHitBubble_(groups[i].n, groups[i].hits, true);
+    var len = jsonBytes_(b);
+    if (size + len > 45000) break;
+    size += len;
+    bubbles.push(b);
+  }
+  var text = head + '未対応 ' + todo + '件（ニーズ' + groups.length + '件）' + tally + '\n\n' +
+    groups.map(function (g) {
+      return g.n['ニーズID'] + ' ' + splitLabel_(g.n['呼び名']).title + ' → ' + g.hits.map(function (h) { return h.p['物件ID']; }).join('、');
+    }).join('\n') +
+    '\n\nカードの［対応する］か［見送り］を押すと、ここには出なくなります。' +
+    (bubbles.length < groups.length ? '\n※カードは' + bubbles.length + '件まで。ほかは「ヒット確認 N0005」で見られます。' : '');
+  return [splitTxt_(text)[0], { type: 'flex', altText: '📋 自分のヒット', contents: { type: 'carousel', contents: bubbles } }];
 }
