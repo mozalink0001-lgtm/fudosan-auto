@@ -1057,10 +1057,10 @@ function registerDoc_(ev, label) {
       '\n違うところは「修正 ' + p['物件ID'] + ' 価格 4180」のように送ってください';
     out.push(t);
     var hits = s.dup ? [] : needsFor_(p);   // 同じ物件の重ね登録では案内しない
-    if (hits.length) hitMsgs.push(hitMessage_(p, hits, ev.source));
+    if (hits.length) hitMsgs.push({ p: p, hits: hits });
   });
   var msgs = [txt_(out.join('\n\n'))];
-  return msgs.concat(hitMsgs).slice(0, 5);
+  return msgs.concat(hitMsgs.length ? hitMessages_(hitMsgs, ev.source) : []).slice(0, 5);
 }
 
 /** 物件IDが重なっていたら、後の行に新しい番号を付け直す（以前の版で同時に登録したときの重なりを直す）。 */
@@ -1090,35 +1090,109 @@ function similarProp_(row) {
   return same.map(function (p) { return p['物件ID']; }).join('・');
 }
 
-function hitMessage_(p, hits, src) {
-  var users = [], lines = [];
-  hits.slice(0, 8).forEach(function (h) {
-    var n = h.n;
-    lines.push('・' + n['ニーズID'] + '（' + (n['担当者'] || '?') + 'さん／' + fmt_(asDate_(n['登録日']), 'M/d') + '）' +
-      (n['呼び名'] || '') + '\n　' + needSummary_(n) + (h.j.soft.length ? '\n　△' + h.j.soft.join('／') : ''));
-    if (n['担当者ID'] && users.indexOf(n['担当者ID']) < 0) users.push(String(n['担当者ID']));
-    var ids = list_(n['ヒット物件']);
-    if (ids.indexOf(p['物件ID']) < 0) ids.push(p['物件ID']);
-    update_(CONFIG.SHEETS.NEEDS, n._row, { '最終ヒット': now_(), 'ヒット物件': ids.slice(-20).join('、') });
+/** 新しい物件に合うニーズのお知らせ（@メンション ＋ 物件とニーズのカード）。 */
+function hitMessages_(items, src) {
+  var users = [];
+  items.forEach(function (it) {
+    it.hits.forEach(function (h) {
+      var n = h.n;
+      if (n['担当者ID'] && users.indexOf(String(n['担当者ID'])) < 0) users.push(String(n['担当者ID']));
+      var ids = list_(n['ヒット物件']);
+      if (ids.indexOf(it.p['物件ID']) < 0) ids.push(it.p['物件ID']);
+      update_(CONFIG.SHEETS.NEEDS, n._row, { '最終ヒット': now_(), 'ヒット物件': ids.slice(-20).join('、') });
+    });
   });
-  var text = '💡 ' + p['物件ID'] + ' に合いそうな過去のニーズ（' + hits.length + '件）\n' + lines.join('\n') +
-    (hits.length > 8 ? '\n…ほか' + (hits.length - 8) + '件' : '');
+  var card = { type: 'flex', altText: '💡 新しい物件に合うニーズがあります',
+    contents: { type: 'carousel', contents: items.slice(0, 10).map(function (it) { return hitBubble_(it.p, it.hits); }) } };
+
   if ((prop_('HIT_NOTIFY') || 'グループ') === '担当者だけ') {
     // 担当者それぞれの1対1トークに送る（プッシュなので通数を使う。公式LINEを友だち追加している人のみ届く）
     var sent = 0;
     users.forEach(function (u) {
-      var mine = hits.filter(function (h) { return String(h.n['担当者ID']) === u; });
-      var t = '💡 新着 ' + propLine_(p) + '\nがあなたのニーズに合いそうです\n' + mine.map(function (h) {
-        return '・' + h.n['ニーズID'] + ' ' + (h.n['呼び名'] || '') + '\n　' + needSummary_(h.n) + (h.j.soft.length ? '\n　△' + h.j.soft.join('／') : '');
-      }).join('\n') + (p['PDF'] ? '\n資料：' + p['PDF'] : '') + '\n詳しくは「物件 ' + p['物件ID'] + '」';
-      var r = linePost_('message/push', { to: u, messages: [txt_(t)] });
+      var mine = items.map(function (it) {
+        return { p: it.p, hits: it.hits.filter(function (h) { return String(h.n['担当者ID']) === u; }) };
+      }).filter(function (it) { return it.hits.length; });
+      var c = { type: 'flex', altText: card.altText, contents: { type: 'carousel', contents: mine.map(function (it) { return hitBubble_(it.p, it.hits); }) } };
+      var r = linePost_('message/push', { to: u, messages: [txt_('💡 新しい物件が、あなたのニーズに合いそうです'), c] });
       if (r.getResponseCode() === 200) sent++;
       else log_('担当者へのお知らせ失敗（友だち未追加の可能性）: ' + r.getResponseCode());
     });
-    return txt_('💡 ' + p['物件ID'] + ' に合いそうなニーズが' + hits.length + '件あり、担当者' + sent + '人に個別でお知らせしました。');
+    return [txt_('💡 新しい物件に合うニーズがあり、担当者' + sent + '人に個別でお知らせしました。')];
   }
-  if (src.type !== 'user') return mentionTxt_(text, users.slice(0, 10));
-  return txt_(text);
+  var text = '💡 新しい物件に合うニーズがあります\n' + items.map(function (it) {
+    return '・' + it.p['物件ID'] + ' ' + (it.p['物件名'] || it.p['種別']) + ' → ' + it.hits.length + '件（' +
+      it.hits.slice(0, 5).map(function (h) { return h.n['ニーズID']; }).join('、') + (it.hits.length > 5 ? '…' : '') + '）';
+  }).join('\n') + '\n↓ 物件とニーズの中身はカードで見られます';
+  return [src.type !== 'user' ? mentionTxt_(text, users.slice(0, 10)) : txt_(text), card];
+}
+
+/** 呼び名の【至急】【会社名】を分ける。 */
+function splitLabel_(label) {
+  var tags = [], rest = String(label || '').replace(/【([^】]*)】/g, function (_, t) { tags.push(t); return ''; }).trim();
+  return { urgent: tags.filter(function (t) { return /至急/.test(t); })[0] || '',
+           source: tags.filter(function (t) { return !/至急/.test(t); }).join('・'), title: rest || '(呼び名なし)' };
+}
+
+/** ニーズの条件を「項目：中身」の組にする。 */
+function needRows_(n) {
+  var rows = [];
+  var add = function (k, v) { if (v !== '' && v !== null && v !== undefined && String(v) !== '') rows.push([k, String(v)]); };
+  add('種別', n['種別']);
+  var areas = list_(n['エリア']);
+  add('エリア', areas.slice(0, 4).join('・') + (areas.length > 4 ? ' ほか' : ''));
+  var lo = Number(n['予算下限(万円)']), hi = Number(n['予算上限(万円)']);
+  if (lo || hi) add('予算', (lo ? manYen_(lo) : '') + '〜' + (hi ? manYen_(hi) : ''));
+  var m2 = Number(n['面積以上(㎡)']);
+  if (m2) add('面積', (Math.round(m2 * 10) / 10) + '㎡' + (m2 >= 100 ? '（約' + Math.round(m2 / 3.3058) + '坪）' : '') + '以上');
+  if (n['部屋数以上']) add('部屋', n['部屋数以上'] + '部屋以上');
+  if (n['徒歩以内(分)']) add('徒歩', n['徒歩以内(分)'] + '分以内');
+  if (n['築年以降']) add('築年', n['築年以降'] + '年以降');
+  if (String(n['耐震']) === '新耐震のみ') add('耐震', '新耐震のみ');
+  if (n['利回り以上(%)']) add('利回り', n['利回り以上(%)'] + '%以上');
+  add('その他', n['その他の希望']);
+  return rows;
+}
+
+function hitBubble_(p, hits) {
+  var GREEN = '#2e7d5b', RED = '#c0392b';
+  var t = function (text, o) { return Object.assign({ type: 'text', text: String(text || '－'), size: 'sm', wrap: true, color: '#333333' }, o || {}); };
+  var lines = propLine_(p).split('\n');
+  var propBox = { type: 'box', layout: 'vertical', spacing: 'xs', paddingAll: '12px', cornerRadius: '8px', backgroundColor: '#f1f5f3', contents: [
+    t('新しい物件', { size: 'xxs', color: GREEN, weight: 'bold' }),
+    t(lines[0], { weight: 'bold', size: 'md', color: '#14231c' })].concat(lines.slice(1).map(function (l) { return t(l, { color: '#555555' }); })) };
+
+  var needBoxes = [];
+  hits.slice(0, 5).forEach(function (h, i) {
+    var n = h.n, lb = splitLabel_(n['呼び名']);
+    var top = [t(n['ニーズID'], { size: 'xs', color: '#888888', flex: 0 })];
+    if (lb.urgent) top.push({ type: 'box', layout: 'vertical', flex: 0, paddingStart: '6px', paddingEnd: '6px', cornerRadius: '4px', backgroundColor: RED,
+      contents: [t(lb.urgent, { size: 'xxs', color: '#ffffff', weight: 'bold' })] });
+    top.push(t(h.j.soft.length ? '△ 少し外れ' : '◎ ぴったり', { size: 'xs', color: h.j.soft.length ? '#b9770e' : GREEN, weight: 'bold', align: 'end' }));
+    var c = [{ type: 'box', layout: 'horizontal', spacing: 'sm', contents: top },
+      t(lb.title, { weight: 'bold', size: 'md', color: '#14231c' })];
+    if (lb.source) c.push(t('依頼元：' + lb.source, { size: 'xs', color: '#666666' }));
+    needRows_(n).forEach(function (r) {
+      c.push({ type: 'box', layout: 'baseline', spacing: 'sm', contents: [
+        t(r[0], { size: 'xs', color: '#888888', flex: 2 }), t(r[1], { size: 'xs', flex: 7 })] });
+    });
+    if (h.j.soft.length) c.push(t('△ ' + h.j.soft.join('／'), { size: 'xs', color: RED }));
+    c.push(t('担当：' + (n['担当者'] || '?') + 'さん・' + fmt_(asDate_(n['登録日']), 'M/d') + '登録', { size: 'xxs', color: '#999999' }));
+    if (i) needBoxes.push({ type: 'separator', margin: 'md' });
+    needBoxes.push({ type: 'box', layout: 'vertical', spacing: 'xs', margin: 'md', contents: c });
+  });
+  if (hits.length > 5) needBoxes.push(t('ほか' + (hits.length - 5) + '件（「ニーズ一覧」で見られます）', { size: 'xs', color: '#888888', margin: 'md' }));
+
+  var buttons = [];
+  if (/^https:\/\//.test(String(p['PDF'] || ''))) buttons.push({ type: 'button', style: 'primary', height: 'sm', color: GREEN,
+    action: { type: 'uri', label: '資料（PDF）を開く', uri: String(p['PDF']) } });
+  buttons.push({ type: 'button', style: 'secondary', height: 'sm', action: { type: 'message', label: '詳しい情報', text: '物件 ' + p['物件ID'] } });
+  return {
+    type: 'bubble', size: 'mega',
+    header: { type: 'box', layout: 'vertical', backgroundColor: GREEN, paddingAll: '12px', contents: [
+      t('💡 合うニーズ ' + hits.length + '件', { color: '#ffffff', weight: 'bold', size: 'md' })] },
+    body: { type: 'box', layout: 'vertical', spacing: 'sm', contents: [propBox, t('この物件に合いそうなニーズ', { size: 'xs', color: GREEN, weight: 'bold', margin: 'lg' })].concat(needBoxes) },
+    footer: { type: 'box', layout: 'vertical', spacing: 'sm', contents: buttons }
+  };
 }
 
 function asDate_(v) {
