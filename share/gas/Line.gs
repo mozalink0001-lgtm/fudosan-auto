@@ -32,7 +32,7 @@ function answer_(ev, messages) {
 
 /** 返事の下に出すボタン（押すとその言葉を送ったのと同じ）。 */
 function quickReply_() {
-  return { items: ['検索', 'ニーズ登録', 'まとめ', '新着', '使い方'].map(function (w) {
+  return { items: ['検索', 'ニーズ登録', 'まとめ', 'ヒット確認', '新着', '使い方'].map(function (w) {
     return { type: 'action', action: { type: 'message', label: w, text: w } };
   }) };
 }
@@ -614,6 +614,9 @@ function helpCard_() {
     section('📊', '一覧を見る', '物件の一覧表を出します。行をタップすると資料が開きます。',
       ['まとめ … 全部', 'まとめ 一棟 … 種類でしぼる', '新着 … 最近登録された物件']),
     { type: 'separator', margin: 'lg' },
+    section('🔁', 'ヒット確認', '登録済みの物件とニーズを、今の条件でもう一度照らし合わせます。🆕 はまだお知らせしていない組み合わせです。',
+      ['ヒット確認 … 全部', 'ヒット確認 N0005 … このニーズに合う物件', 'ヒット確認 S0018 … この物件に合うニーズ']),
+    { type: 'separator', margin: 'lg' },
     section('✏️', '直す・状態を変える', '読み取り間違いの修正や、商談の状況を変えられます。',
       ['物件 S0001 … 詳しい情報', '修正 S0001 価格 10800', '商談中 S0001 ／ 成約 S0001 ／ 終了 S0001']),
     { type: 'separator', margin: 'lg' },
@@ -650,6 +653,7 @@ function command_(ev, t) {
   if (/^(ヘルプ|help|使い方)$/i.test(t)) return helpCard_();
   if (/^(新着|最新)$/.test(t)) return latest_();
   if ((m = t.match(/^(?:まとめ|一覧|物件一覧)\s*(\S*)$/))) return summary_(m[1]);
+  if ((m = t.match(/^(?:ヒット確認|ヒットチェック|マッチ確認|再チェック)\s*([SN]\d{1,6})?$/i))) return recheck_(m[1] ? m[1].toUpperCase() : '');
   if ((m = t.match(/^(?:物件\s*)?(S\d{1,6})$/i))) return txt_(detail_(m[1].toUpperCase()));
   if ((m = t.match(/^(販売中|商談中|成約|終了)\s*(S\d{1,6})$/i))) return txt_(setStatus_(m[2].toUpperCase(), m[1]));
   if ((m = t.match(/^修正\s*(S\d{1,6})\s+(\S+?)\s*[:：]?\s+([\s\S]+)$/i))) return txt_(editProp_(m[1].toUpperCase(), m[2], m[3].trim()));
@@ -820,5 +824,97 @@ function tableBubble_(title, sub, page, no, pages) {
       { type: 'text', text: sub, size: 'xs', color: '#666666', wrap: true }] },
     body: { type: 'box', layout: 'vertical', paddingAll: '0px', contents: [head].concat(rows).concat([
       { type: 'text', text: '行をタップすると資料（PDF）が開きます', size: 'xxs', color: '#999999', margin: 'md', align: 'center' }]), paddingBottom: '8px' }
+  };
+}
+
+// ---------------- ヒット確認（登録済みの物件とニーズを照らし直す） ----------------
+
+function recheck_(id) {
+  var props = rows_(CONFIG.SHEETS.PROPS).filter(function (p) { return ['成約', '終了'].indexOf(String(p['状態'])) < 0; });
+  var needs = rows_(CONFIG.SHEETS.NEEDS).filter(function (n) { return String(n['状態']) === '有効'; });
+  if (/^S/.test(id)) {
+    var p0 = findRow_(CONFIG.SHEETS.PROPS, '物件ID', padId_(id));
+    if (!p0) return txt_(id + ' は見つかりません。');
+    var hs = [];
+    needs.forEach(function (n) { var j = judge_(p0, n); if (j) hs.push({ n: n, j: j }); });
+    if (!hs.length) return txt_('🔁 ' + p0['物件ID'] + ' に合うニーズは、今はありません。');
+    hs.sort(function (a, b) { return a.j.soft.length - b.j.soft.length; });
+    return [txt_('🔁 ' + p0['物件ID'] + ' に合うニーズ：' + hs.length + '件'),
+      { type: 'flex', altText: p0['物件ID'] + ' に合うニーズ', contents: { type: 'carousel', contents: [hitBubble_(p0, hs)] } }];
+  }
+  if (/^N/.test(id)) {
+    needs = needs.filter(function (n) { return String(n['ニーズID']) === padId_(id); });
+    if (!needs.length) return txt_(id + ' は見つからないか、終了しています。');
+  }
+  var groups = [], pairs = 0, fresh = 0;
+  needs.forEach(function (n) {
+    var done = list_(n['ヒット物件']), hs = [];
+    props.forEach(function (p) {
+      var j = judge_(p, n);
+      if (j) hs.push({ p: p, j: j, isNew: done.indexOf(String(p['物件ID'])) < 0 });
+    });
+    if (!hs.length) return;
+    hs.sort(function (a, b) { return (a.j.soft.length - b.j.soft.length) || (b.isNew - a.isNew); });
+    pairs += hs.length;
+    fresh += hs.filter(function (h) { return h.isNew; }).length;
+    groups.push({ n: n, hits: hs, newCount: hs.filter(function (h) { return h.isNew; }).length });
+  });
+  var head = '🔁 ヒット確認（物件' + props.length + '件 × ニーズ' + needs.length + '件）\n';
+  if (!groups.length) return txt_(head + '合う組み合わせは、今はありません。');
+  // まだ知らせていないもの・至急のものを先に
+  groups.sort(function (a, b) {
+    return (b.newCount > 0) - (a.newCount > 0) || (/至急/.test(b.n['呼び名']) - /至急/.test(a.n['呼び名'])) || b.hits.length - a.hits.length;
+  });
+  var bubbles = [], size = 0;
+  for (var i = 0; i < groups.length && bubbles.length < 10; i++) {
+    var b = needHitBubble_(groups[i].n, groups[i].hits);
+    var len = JSON.stringify(b).length * 1.2;
+    if (size + len > 45000) break;
+    size += len;
+    bubbles.push(b);
+  }
+  var text = head + '合う組み合わせ ' + pairs + '件（ニーズ' + groups.length + '件）' +
+    (fresh ? '\n🆕 まだお知らせしていないもの ' + fresh + '件' : '\n🆕 新しい組み合わせはありません（すべてお知らせ済み）') + '\n\n' +
+    groups.map(function (g) {
+      return g.n['ニーズID'] + ' ' + splitLabel_(g.n['呼び名']).title + ' → ' + g.hits.map(function (h) {
+        return (h.isNew ? '🆕' : '') + h.p['物件ID'];
+      }).join('、');
+    }).join('\n') +
+    (bubbles.length < groups.length ? '\n\n※カードは' + bubbles.length + '件まで。ほかは「ヒット確認 N0005」のように1件ずつ見られます。' : '');
+  return [splitTxt_(text)[0], { type: 'flex', altText: '🔁 ヒット確認の結果', contents: { type: 'carousel', contents: bubbles } }];
+}
+
+/** ニーズ1件と、それに合う物件の一覧のカード。物件の行をタップすると資料が開く。 */
+function needHitBubble_(n, hits) {
+  var GREEN = '#2e7d5b', RED = '#c0392b';
+  var t = function (text, o) { return Object.assign({ type: 'text', text: String(text || '－'), size: 'sm', wrap: true, color: '#333333' }, o || {}); };
+  var lb = splitLabel_(n['呼び名']);
+  var top = [t(n['ニーズID'], { size: 'xs', color: '#e0efe8', flex: 0 })];
+  if (lb.urgent) top.push({ type: 'box', layout: 'vertical', flex: 0, paddingStart: '6px', paddingEnd: '6px', cornerRadius: '4px', backgroundColor: RED,
+    contents: [t(lb.urgent, { size: 'xxs', color: '#ffffff', weight: 'bold' })] });
+  var head = [{ type: 'box', layout: 'horizontal', spacing: 'sm', contents: top }, t(lb.title, { weight: 'bold', size: 'md', color: '#ffffff' })];
+  if (lb.source) head.push(t('依頼元：' + lb.source, { size: 'xs', color: '#e0efe8' }));
+
+  var cond = needRows_(n).map(function (r) {
+    return { type: 'box', layout: 'baseline', spacing: 'sm', contents: [t(r[0], { size: 'xs', color: '#888888', flex: 2 }), t(r[1], { size: 'xs', flex: 7 })] };
+  });
+  var rows = hits.slice(0, 6).map(function (h) {
+    var p = h.p, url = String(p['PDF'] || ''), lines = propLine_(p).split('\n');
+    var first = [t((h.j.soft.length ? '△ ' : '◎ ') + lines[0], { weight: 'bold', size: 'sm', color: '#14231c' })];
+    if (h.isNew) first.push(t('🆕', { size: 'xs', flex: 0 }));
+    var c = [{ type: 'box', layout: 'horizontal', spacing: 'sm', contents: first }];
+    lines.slice(1).forEach(function (l) { c.push(t(l, { size: 'xs', color: '#555555' })); });
+    if (h.j.soft.length) c.push(t('△ ' + h.j.soft.join('／'), { size: 'xs', color: RED }));
+    return { type: 'box', layout: 'vertical', spacing: 'xs', margin: 'md', paddingAll: '10px', cornerRadius: '8px',
+      backgroundColor: h.isNew ? '#fff8e6' : '#f1f5f3', contents: c,
+      action: /^https:\/\//.test(url) ? { type: 'uri', label: '資料', uri: url } : { type: 'message', label: '詳しく', text: '物件 ' + p['物件ID'] } };
+  });
+  if (hits.length > 6) rows.push(t('ほか' + (hits.length - 6) + '件', { size: 'xs', color: '#888888', margin: 'md' }));
+  return {
+    type: 'bubble', size: 'mega',
+    header: { type: 'box', layout: 'vertical', spacing: 'xs', backgroundColor: GREEN, paddingAll: '12px', contents: head },
+    body: { type: 'box', layout: 'vertical', spacing: 'xs', contents: cond.concat([
+      t('合う物件 ' + hits.length + '件', { size: 'xs', color: GREEN, weight: 'bold', margin: 'lg' })]).concat(rows).concat([
+      t('物件をタップすると資料（PDF）が開きます', { size: 'xxs', color: '#999999', margin: 'md', align: 'center' })]) }
   };
 }

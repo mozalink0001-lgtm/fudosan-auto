@@ -323,7 +323,7 @@ assert.ok(trs.length >= 2 && trs.every(r => r.action.type === 'uri' && /drive/.t
 assert.ok(!JSON.stringify(flex).includes('docs.google.com/spreadsheets'), 'シートのリンクは出さない');
 assert.match(tbl.header.contents[1].text, /販売中 \d+件/);
 const last = out[0].body.messages[out[0].body.messages.length - 1];
-assert.deepStrictEqual(last.quickReply.items.map(i => i.action.text), ['検索', 'ニーズ登録', 'まとめ', '新着', '使い方']);
+assert.deepStrictEqual(last.quickReply.items.map(i => i.action.text), ['検索', 'ニーズ登録', 'まとめ', 'ヒット確認', '新着', '使い方']);
 out = send(G('U2'), text('一覧'));
 assert.ok(out[0].body.messages.some(m => m.type === 'flex' && /物件まとめ/.test(m.altText)), '一覧でもまとめ');
 out = send(G('U2'), text('まとめ 土地'));
@@ -416,6 +416,22 @@ assert.strictEqual(rows('物件').length, propsBefore, 'スクショは登録し
 gemini.docs.push({ doc_type: 'チャット・SNSの画面', properties: [] });
 out = send(G('U2'), pdf('screen.pdf'));
 assert.match(allText(out), /読み取れませんでした/);
+
+// ===== ヒット確認（登録済みの物件とニーズを照らし直す） =====
+run('append_("ニーズ", {"ニーズID": "N0950", "状態": "有効", "担当者": "田中", "呼び名": "【至急】【テスト不動産】北区・マンション", "種別": "マンション", "エリア": "大阪市北区", "登録日": new Date()})');
+out = send(G('U1'), text('ヒット確認'));
+t = allText(out);
+assert.match(t, /ヒット確認（物件\d+件 × ニーズ\d+件）/);
+assert.match(t, /N0950 北区・マンション → 🆕S\d{4}/);
+let rc = out[0].body.messages.find(m => m.type === 'flex');
+assert.ok(rc && Buffer.byteLength(JSON.stringify(rc)) < 50000);
+assert.match(JSON.stringify(rc), /至急[\s\S]*依頼元：テスト不動産/);
+out = send(G('U1'), text('ヒット確認 N950'));
+assert.strictEqual(out[0].body.messages.find(m => m.type === 'flex').contents.contents.length, 1);
+const someS = rows('物件').find(r => !['成約', '終了'].includes(r['状態']) && r['種別'] === 'マンション' && /北区/.test(r['所在地']))['物件ID'];
+out = send(G('U1'), text('ヒット確認 ' + someS));
+assert.match(allText(out), new RegExp(someS + ' に合うニーズ：\\d+件'));
+send(G('U1'), text('ニーズ終了 N0950'));
 
 // ===== ニーズに期限はない（古いニーズにも知らせる） =====
 run('append_("ニーズ", {"ニーズID": "N0900", "状態": "有効", "担当者": "田中", "種別": "土地", "エリア": "古市", "登録日": new Date(Date.now() - 400 * 86400000)})');
