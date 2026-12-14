@@ -199,6 +199,7 @@ function registerNeedList_(ev, text) {
       added.push(row);
     });
   } finally {
+    SpreadsheetApp.flush();   // 書いた内容を確定してから鍵を外す（同時に届いた別の登録が古い番号を使わないように）
     lock.releaseLock();
   }
 
@@ -338,6 +339,7 @@ function registerDoc_(ev, label) {
   lock.waitLock(20000);
   var saved = [];
   try {
+    fixDupIds_();
     found.slice(0, 5).forEach(function (p) {
       var id = nextId_(CONFIG.SHEETS.PROPS, '物件ID', 'S');
       var row = propertyRow_(p, { '物件ID': id, 'PDF': file.getUrl(), '登録者': who, '登録日': now_(), '更新日': now_() });
@@ -346,6 +348,7 @@ function registerDoc_(ev, label) {
       saved.push({ row: findRow_(CONFIG.SHEETS.PROPS, '物件ID', id), dup: dup });
     });
   } finally {
+    SpreadsheetApp.flush();   // 書いた内容を確定してから鍵を外す（同時に届いた別の登録が古い番号を使わないように）
     lock.releaseLock();
   }
 
@@ -362,6 +365,21 @@ function registerDoc_(ev, label) {
   });
   var msgs = [txt_(out.join('\n\n'))];
   return msgs.concat(hitMsgs).slice(0, 5);
+}
+
+/** 物件IDが重なっていたら、後の行に新しい番号を付け直す（以前の版で同時に登録したときの重なりを直す）。 */
+function fixDupIds_() {
+  var all = rows_(CONFIG.SHEETS.PROPS), seen = {}, max = 0, fixed = [];
+  all.forEach(function (p) { max = Math.max(max, idNum_(p['物件ID'])); });
+  all.forEach(function (p) {
+    var id = String(p['物件ID']);
+    if (!seen[id]) { seen[id] = true; return; }
+    var nid = 'S' + ('0000' + (++max)).slice(-4);
+    update_(CONFIG.SHEETS.PROPS, p._row, { '物件ID': nid });
+    fixed.push(id + '（' + (p['物件名'] || '') + '）→ ' + nid);
+  });
+  if (fixed.length) log_('物件IDの重なりを直しました: ' + fixed.join('、'));
+  return fixed;
 }
 
 /** 同じ物件がすでにあるか（他社から同じ物件が回ってくることがあるため）。 */
@@ -443,6 +461,7 @@ function search_(ev, text) {
       append_(CONFIG.SHEETS.NEEDS, need);
     }
   } finally {
+    SpreadsheetApp.flush();   // 書いた内容を確定してから鍵を外す（同時に届いた別の登録が古い番号を使わないように）
     lock.releaseLock();
   }
 

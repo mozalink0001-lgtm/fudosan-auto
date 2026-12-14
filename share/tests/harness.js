@@ -100,7 +100,7 @@ const ctx = {
   PropertiesService: { getScriptProperties: () => ({ getProperty: k => (k in props ? props[k] : null), setProperty: (k, v) => { props[k] = v; }, deleteProperty: k => { delete props[k]; } }) },
   CacheService: { getScriptCache: () => ({ get: k => cache[k] || null, put: (k, v) => { cache[k] = v; }, remove: k => { delete cache[k]; } }) },
   SpreadsheetApp: {
-    getActive: () => book, openById: () => book,
+    getActive: () => book, openById: () => book, flush: () => {},
     getUi: () => ({ alert: () => { throw new Error('alert は待ち時間で時間切れになるので使わない'); }, showModalDialog: (h, t) => { dialogs.push({ h, t }); } }),
     newDataValidation: () => ({ requireValueInList() { return this; }, build() { return {}; } })
   },
@@ -383,6 +383,23 @@ out = send(G('U1'), text('買い情報\n北摂方面 土地 300坪 相場 工場
 assert.match(allText(out), /買い情報を登録しました：1件/);
 // 片付け
 rows('ニーズ').slice(needsBefore).forEach(r => send(G('U1'), text('ニーズ終了 ' + r['ニーズID'])));
+
+// ===== 市の名前のない区（中央区など）は、同じニーズの市で照らす =====
+const osakaNeed = '{"種別": "収益一棟", "エリア": "大阪市、心斎橋、なんば、中央区"}';
+assert.ok(!run(`judge_({"状態": "販売中", "種別": "収益一棟", "所在地": "兵庫県神戸市中央区八幡通4丁目", "最寄駅": "三宮駅"}, ${osakaNeed})`), '神戸市中央区は大阪の中央区に当てない');
+assert.ok(run(`judge_({"状態": "販売中", "種別": "収益一棟", "所在地": "大阪府大阪市中央区東心斎橋二丁目", "最寄駅": "長堀橋駅"}, ${osakaNeed})`));
+assert.ok(run(`judge_({"状態": "販売中", "種別": "土地", "所在地": "大阪府大阪市城東区"}, {"種別": "土地", "エリア": "都島区、城東区"})`), '市の名前がないニーズは区だけで照らす');
+assert.ok(run(`judge_({"状態": "販売中", "種別": "土地", "所在地": "大阪府大阪市北区"}, {"種別": "土地", "エリア": "大阪市内"})`), '「大阪市内」は大阪市');
+assert.ok(!run(`judge_({"状態": "販売中", "種別": "土地", "所在地": "大阪府河内長野市"}, {"種別": "土地", "エリア": "大阪市内"})`));
+
+// ===== 物件IDが重なっていたら、次の登録のときに付け直す =====
+run('append_("物件", {"物件ID": "S0002", "状態": "販売中", "種別": "土地", "物件名": "重なりテスト"})');
+gemini.docs.push({ properties: [{ kind: '土地', name: '重なり後の新規', price_man: 1000, address: '大阪府堺市' }] });
+out = send(G('U2'), pdf('dup.pdf'));
+const ids = rows('物件').map(r => r['物件ID']);
+assert.strictEqual(new Set(ids).size, ids.length, '物件IDの重なりがない: ' + ids.join(','));
+assert.ok(rows('ログ').some(r => /物件IDの重なりを直しました: S0002（重なりテスト）→ S\d{4}/.test(r['内容'])));
+run('rows_("物件").filter(function (p) { return /重なり/.test(p["物件名"]); }).forEach(function (p) { update_("物件", p._row, {"状態": "終了"}); })');
 
 // ===== ニーズに期限はない（古いニーズにも知らせる） =====
 run('append_("ニーズ", {"ニーズID": "N0900", "状態": "有効", "担当者": "田中", "種別": "土地", "エリア": "古市", "登録日": new Date(Date.now() - 400 * 86400000)})');

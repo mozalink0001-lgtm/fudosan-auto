@@ -122,6 +122,23 @@ function list_(v) {
  * 物件がニーズに合うか。
  * 戻り値: null（合わない）または { soft: [少しだけ外れている点], notes: [補足] }
  */
+/**
+ * ニーズのエリアを、物件の所在地と照らす言葉にする。
+ * 「中央区」「北区」のように市の名前がない区は、大阪市にも神戸市にもあるので、
+ * 同じニーズの中の市（例：大阪市）を前に付けて「大阪市中央区」として照らす。
+ */
+function areaTokens_(v) {
+  var toks = list_(v).map(function (a) { return a.replace(/(駅|周辺|あたり|付近|近辺|エリア|全域)$/, '').replace(/([市府県区])内$/, '$1'); }).filter(String);
+  var cities = toks.filter(function (a) { return /^[^都道府県]+市$/.test(a.replace(/^.+?[都道府県]/, '')); })
+    .map(function (a) { return a.replace(/^.+?[都道府県]/, ''); });
+  var out = [];
+  toks.forEach(function (a) {
+    if (/^[^市都道府県]+区$/.test(a) && cities.length) cities.forEach(function (c) { out.push(c + a); });
+    else out.push(a);
+  });
+  return out;
+}
+
 function judge_(p, n) {
   var soft = [], notes = [];
   if (['成約', '終了'].indexOf(String(p['状態'])) >= 0) return null;
@@ -129,7 +146,7 @@ function judge_(p, n) {
   var kinds = list_(n['種別']);
   if (kinds.length && kinds.indexOf(String(p['種別'])) < 0) return null;
 
-  var areas = list_(n['エリア']).map(function (a) { return a.replace(/(駅|周辺|あたり|付近|近辺|エリア)$/, ''); }).filter(String);
+  var areas = areaTokens_(n['エリア']);
   if (areas.length) {
     var where = [p['所在地'], p['最寄駅'], p['物件名']].join(' ');
     if (!areas.some(function (a) { return where.indexOf(a) >= 0; })) return null;
